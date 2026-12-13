@@ -8,7 +8,7 @@ from rdc_proxy.config import CFG, load_config
 from rdc_proxy.dashboard import collect_traffic
 from rdc_proxy.mqtt import start_mqtt_publisher
 from rdc_proxy.paramlog import start_param_log
-from rdc_proxy.persist import start_value_persistence
+from rdc_proxy.persist import start_event_log, start_value_persistence
 from rdc_proxy.plugins import load_plugins
 from rdc_proxy.proxy import internet_monitor, start_server
 from rdc_proxy.state import STATE, have_handshake, load_handshake
@@ -24,6 +24,7 @@ async def main():
     CFG["config_dir"] = config_dir
     load_handshake()
     start_value_persistence(CFG, STATE)
+    start_event_log(CFG, STATE)
 
     web_thread = threading.Thread(target=run_web, daemon=True)
     web_thread.start()

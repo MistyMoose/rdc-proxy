@@ -20,6 +20,7 @@ from rdc_proxy.config import (
 )
 from rdc_proxy.dashboard import get_dashboard_state, snapshot_decoded
 from rdc_proxy.paramlog import param_log_path
+from rdc_proxy.persist import events_path
 from rdc_proxy.state import STATE
 
 _PKG = os.path.dirname(__file__)
@@ -232,6 +233,15 @@ def logout():
         return Response("Form expired\n", 400, mimetype="text/plain")
     session.clear()
     return redirect("/login" if AUTH is not None else "/")
+
+
+@app.route("/events.csv")
+def events_download():
+    """Download the controller event history (see persist.start_event_log)."""
+    path = events_path(CFG)
+    if not os.path.exists(path):
+        return Response("no controller events recorded yet\n", 404, mimetype="text/plain")
+    return send_file(path, mimetype="text/csv", as_attachment=True, download_name="events.csv")
 
 
 @app.route("/param-log.csv")

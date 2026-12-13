@@ -6,12 +6,14 @@ import re
 import threading
 import time
 
+from rdc_proxy.config import CFG
 from rdc_proxy.wire import PARAM_MAP
 
 
 FIELD_UNITS = {name: units for name, _transform, units in PARAM_MAP.values()}
 HA_UNITS = {
     "C": "\u00b0C",
+    "VAR": "var",
 }
 
 FIELD_META = {
@@ -26,6 +28,24 @@ FIELD_META = {
                              "name": "Generator Voltage at Transfer Switch"},
     "atsGeneratorVoltageV_B": {"device_class": "voltage", "state_class": "measurement",
                                "name": "Generator Voltage at Transfer Switch B"},
+    "generatorLoadW": {"device_class": "power", "state_class": "measurement"},
+    "generatorLoadW_2": {"device_class": "power", "state_class": "measurement"},
+    "generatorLoadPercent": {"state_class": "measurement"},
+    "generatorCurrentA": {"device_class": "current", "state_class": "measurement"},
+    "generatorPowerFactor": {"device_class": "power_factor", "state_class": "measurement"},
+    "generatorApparentPowerVA": {"device_class": "apparent_power", "state_class": "measurement"},
+    "generatorApparentPowerVA_2": {"device_class": "apparent_power", "state_class": "measurement"},
+    "generatorReactivePowerVAR": {"device_class": "reactive_power", "state_class": "measurement"},
+    "generatorReactivePowerVAR_2": {"device_class": "reactive_power", "state_class": "measurement"},
+    "controllerHardwareVersion": {"entity_category": "diagnostic"},
+    "engineModel": {"entity_category": "diagnostic"},
+    "lastEvent": {"name": "Last Event"},
+    "lastEventCode": {"entity_category": "diagnostic"},
+    "lastEventTime": {"device_class": "timestamp", "name": "Last Event Time"},
+    "activeConditionCodes": {"entity_category": "diagnostic"},
+    "lastMaintenanceTime": {"device_class": "timestamp", "name": "Last Maintenance"},
+    "nextMaintenanceTime": {"device_class": "timestamp", "name": "Next Maintenance"},
+    "nextExerciseTime": {"device_class": "timestamp", "name": "Next Exercise"},
     "engineStateCode": {"entity_category": "diagnostic"},
     "engineRunningOutput": {"entity_category": "diagnostic"},
     "engineTargetSpeedRpm": {"state_class": "measurement", "name": "Engine Target Speed"},
@@ -95,16 +115,28 @@ def _topic(*parts):
     return "/".join(str(p).strip("/") for p in parts if str(p).strip("/"))
 
 
+TIMESTAMP_FIELDS = {
+    "timestamp", "lastEventTime", "lastMaintenanceTime", "nextMaintenanceTime", "nextExerciseTime",
+}
+
+
 def _timestamp_payload(value):
-    # RDC timestamp values are .NET ticks holding the controller's local wall
-    # clock time. Attach the host's local timezone so Home Assistant does not
-    # interpret the wall-clock value as UTC.
+    # Controller timestamps are .NET ticks holding its local wall clock time.
+    # Attach the controller's timezone (controller_timezone, else this
+    # host's) so Home Assistant does not read the wall-clock value as UTC.
     ts = datetime(1, 1, 1) + timedelta(microseconds=int(value) / 10)
+    tzname = CFG.get("controller_timezone")
+    if tzname:
+        try:
+            from zoneinfo import ZoneInfo
+            return ts.replace(tzinfo=ZoneInfo(tzname)).isoformat()
+        except Exception as e:
+            print(f"[mqtt] controller_timezone {tzname!r} unusable ({e}); using host timezone", flush=True)
     return ts.astimezone().isoformat()
 
 
 def _field_payload(field, value):
-    if field == "timestamp":
+    if field in TIMESTAMP_FIELDS:
         try:
             return _timestamp_payload(value)
         except (OverflowError, TypeError, ValueError):

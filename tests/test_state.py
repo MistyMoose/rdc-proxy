@@ -493,3 +493,48 @@ def test_new_parameters_decode(fresh_state):
     assert v["generatorStatusCode"] == 17 and v["governorPositionPct"] == 31.8
     assert v["atsGeneratorVoltageV"] == 244.1 and v["maintenanceDueInS"] == 17264160
     assert fresh_state.get_unmapped() == []
+
+
+# ── Controller events (0x2715) and active conditions (0x2714) ────────────
+# Real values captured from a 26RCA at the start of an unloaded exercise.
+EVENT_125_HEX = "010000007d00808cd0752a59df08001827027d8b0100002495e12701000001001f0000000000fcffffff00000000fcffffff00000000"
+ACTIVE_5_HEX = "05000000f60000000000000000000000000000000080000000000000008005001f0000000000fcffffff00000000fcffffff000000000f0000000000000000000000000000000080000000000000008005001f0000000000fcffffff00000000fcffffff00000000aa0000000000000000000000000000000080000000000000008005001f0000000000fcffffff00000000fcffffff00000000e40000000000000000000000000000000080000000000000008005001f0000000000fcffffff00000000fcffffff00000000090000000000000000000000000000000080000000000000008005001f0000000000fcffffff00000000fcffffff00000000"
+
+
+def test_controller_event_is_decoded_with_its_own_time(fresh_state, isolated_cfg):
+    seen = []
+    fresh_state.set_event_sink(lambda ts, code, label, when: seen.append((code, label, when)))
+    fresh_state.ingest_buffer(_frame([(0x2715, bytes.fromhex(EVENT_125_HEX))]))
+    v = fresh_state.values
+    assert v["lastEventCode"] == 125 and v["lastEvent"] == "Engine start"
+    assert seen == [(125, "Engine start", "2026-12-13 15:05:01.250000")] or seen[0][2].startswith("2026-12-13 15:05:01")
+    assert any("Engine start" in e["msg"] and "15:05:01" in e["msg"] for e in fresh_state.snapshot()["events"])
+    assert fresh_state.get_unmapped() == []
+
+
+def test_active_conditions_are_listed_as_codes(fresh_state):
+    fresh_state.ingest_buffer(_frame([(0x2714, bytes.fromhex(ACTIVE_5_HEX))]))
+    assert fresh_state.values["activeConditionCodes"] == "9,15,170,228,246"
+    fresh_state.ingest_buffer(_frame([(0x2714, struct.pack("<I", 0))]))
+    assert fresh_state.values["activeConditionCodes"] == "none"
+
+
+def test_malformed_event_value_falls_back_to_unmapped(fresh_state):
+    fresh_state.ingest_buffer(_frame([(0x2715, b"\x01\x00\x00\x00garbage")]))
+    assert "lastEventCode" not in fresh_state.values
+    assert fresh_state.get_unmapped()[0]["id"] == "0x2715"
+
+
+def test_unknown_event_code_gets_a_neutral_label(fresh_state):
+    rec = struct.pack("<I", 1) + struct.pack("<Hq", 999, 0) + bytes(40)
+    fresh_state.ingest_buffer(_frame([(0x2715, rec)]))
+    assert fresh_state.values["lastEvent"] == "Event 999" and "lastEventTime" not in fresh_state.values
+
+
+def test_event_history_file(fresh_state, isolated_cfg):
+    from rdc_proxy.persist import events_path, start_event_log
+    assert start_event_log(isolated_cfg, fresh_state) is True
+    fresh_state.ingest_buffer(_frame([(0x2715, bytes.fromhex(EVENT_125_HEX))]))
+    lines = open(events_path(isolated_cfg)).read().splitlines()
+    assert lines[0] == "received,controller_time,code,label"
+    assert lines[1].endswith(",125,Engine start") and "2026-12-13 15:05:01" in lines[1]

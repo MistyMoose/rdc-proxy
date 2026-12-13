@@ -43,6 +43,24 @@ STALE_THRESHOLDS_DEFAULTS = {
     "maintenanceDueInS":     {"standby": -1, "exercise": -1, "running": -1},
     "engineStartCount":      {"standby": -1, "exercise": -1, "running": -1},
     "governorPositionPct":                     {"exercise": 30,  "running": 30},
+    "generatorLoadW":                          {"exercise": 30,  "running": 30},
+    "generatorLoadW_2":                        {"exercise": 30,  "running": 30},
+    "generatorLoadPercent":                    {"exercise": 30,  "running": 30},
+    "generatorCurrentA":                       {"exercise": 30,  "running": 30},
+    "generatorPowerFactor":                    {"exercise": 30,  "running": 30},
+    "generatorApparentPowerVA":                {"exercise": 30,  "running": 30},
+    "generatorApparentPowerVA_2":              {"exercise": 30,  "running": 30},
+    "generatorReactivePowerVAR":               {"exercise": 30,  "running": 30},
+    "generatorReactivePowerVAR_2":             {"exercise": 30,  "running": 30},
+    "lastEventCode": {"standby": -1, "exercise": -1, "running": -1},
+    "lastEvent": {"standby": -1, "exercise": -1, "running": -1},
+    "lastEventTime": {"standby": -1, "exercise": -1, "running": -1},
+    "activeConditionCodes": {"standby": -1, "exercise": -1, "running": -1},
+    "lastMaintenanceTime": {"standby": -1, "exercise": -1, "running": -1},
+    "nextMaintenanceTime": {"standby": -1, "exercise": -1, "running": -1},
+    "nextExerciseTime": {"standby": -1, "exercise": -1, "running": -1},
+    "controllerHardwareVersion": {"standby": -1, "exercise": -1, "running": -1},
+    "engineModel": {"standby": -1, "exercise": -1, "running": -1},
     "utilityFrequencyHz":    {"standby": -1, "exercise": -1, "running": -1},
     "utilityVoltageV":       {"standby": -1, "exercise": -1, "running": -1},
     "utilityVoltageV_B":     {"standby": -1, "exercise": -1, "running": -1},
@@ -104,6 +122,11 @@ DEFAULT_CONFIG = {
     "standby_settle_s": 60,
     # Save the last reported values to <config_dir>/last-values.json and
     # restore them at startup (the RDC does not repeat them on reconnect).
+    # Timezone of the controller's own clock (e.g. "America/New_York"), used
+    # to publish its timestamps correctly. Empty = this host's local timezone.
+    "controller_timezone": "",
+    # Append every controller event to <config_dir>/events.csv.
+    "event_log": True,
     "persist_values": True,
     "persist_interval_s": 30,
     "stale_thresholds": STALE_THRESHOLDS_DEFAULTS,

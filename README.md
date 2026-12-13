@@ -56,6 +56,21 @@ Changes from upstream:
   are the generator voltage measured at the transfer switch. The secondary
   engine speed `0x0663` is no longer published (it never returns to zero);
   the old MQTT entities are removed automatically.
+- **Controller events.** `0x2715` (the event that just happened, with the
+  controller's own timestamp) and `0x2714` (the currently active condition
+  codes) are decoded. Events appear in the dashboard's Events panel, as
+  "Last Event" / "Last Event Time" sensors, and in `<config_dir>/events.csv`
+  (download at `/events.csv`): a run history that does not depend on the
+  cloud. Labels exist for codes 170/173 (exercise started/ended) and 125/126
+  (engine start/stopped), inferred from one logged exercise; other codes show
+  as "Event N". The connect dump carries no event history.
+- **Controller dates** (last/next maintenance, next exercise) are published
+  as timestamps. Set `controller_timezone` (e.g. `"America/New_York"`) if
+  this host's timezone differs from the controller's.
+- **AC power telemetry** (load W and %, current, power factor, apparent and
+  reactive power) and two identity strings, with mappings taken from
+  [dgrnbrg/rdc-proxy](https://github.com/dgrnbrg/rdc-proxy). Not yet observed
+  on a 26RCA.
 - **Parameter change log.** With `"param_log": true`, every value change
   (mapped or not) is appended to `<config_dir>/param-log.csv`, rotated once at
   `param_log_max_mb` (default 20), downloadable at `/param-log.csv`.

@@ -319,3 +319,29 @@ def test_unreliable_and_retired_sensors_are_removed_from_home_assistant():
     n = len(client.published)
     pub.publish_update("batteryVoltageV", 13.3, 0)
     assert sum(1 for t, p, *_ in client.published[n:] if p == "") == 0  # cleared once only
+
+
+def test_controller_timestamps_use_the_configured_timezone(isolated_cfg):
+    ticks = 639327711012500000                                         # 2026-12-13 15:05:01.25 wall clock
+    isolated_cfg["controller_timezone"] = "America/New_York"
+    client = FakeMqttClient()
+    pub = MqttPublisher(_cfg(device_id="gen1"), client_factory=lambda: client)
+    pub.publish_update("lastEventTime", ticks, 0)
+    msgs = {t: p for t, p, _q, _r in client.published}
+    assert msgs["rdc_proxy/lastEventTime"] == "2026-12-13T15:05:01.250000-05:00"
+    disc = json.loads(msgs["homeassistant/sensor/gen1/lastEventTime/config"])
+    assert disc["device_class"] == "timestamp" and disc["name"] == "Last Event Time"
+    isolated_cfg["controller_timezone"] = "Not/AZone"                  # falls back, does not crash
+    pub.publish_update("lastEventTime", ticks, 0)
+
+
+def test_power_sensors_get_home_assistant_classes():
+    client = FakeMqttClient()
+    pub = MqttPublisher(_cfg(device_id="gen1"), client_factory=lambda: client)
+    pub.publish_update("generatorLoadW", 5200.0, 0)
+    pub.publish_update("generatorReactivePowerVAR", 310.0, 0)
+    msgs = {t: p for t, p, _q, _r in client.published}
+    load = json.loads(msgs["homeassistant/sensor/gen1/generatorLoadW/config"])
+    var = json.loads(msgs["homeassistant/sensor/gen1/generatorReactivePowerVAR/config"])
+    assert load["device_class"] == "power" and load["unit_of_measurement"] == "W"
+    assert var["device_class"] == "reactive_power" and var["unit_of_measurement"] == "var"

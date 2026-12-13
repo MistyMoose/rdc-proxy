@@ -10,15 +10,28 @@ import os
 import threading
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from rdc_proxy.config import CFG
-from rdc_proxy.wire import PARAM_MAP, decode_value, describe_raw, iter_tlv_records
+from rdc_proxy.wire import (
+    ACTIVE_CONDITIONS_PARAM, EVENT_PARAM, PARAM_MAP, decode_value, describe_raw,
+    event_label, iter_tlv_records, parse_event_records,
+)
 
 
 # engineStateCode (0x0961) values seen so far on a 26RCA / RDC2 fw 4.0.3.
 ENGINE_STATE_STANDBY = 1
 ENGINE_STATE_UNLOADED_EXERCISE = 3
+
+
+def _ticks_to_naive(ticks):
+    """.NET ticks -> naive datetime (the controller's wall clock), or None."""
+    if not ticks:
+        return None
+    try:
+        return datetime(1, 1, 1) + timedelta(microseconds=int(ticks) // 10)
+    except (OverflowError, ValueError):
+        return None
 
 
 def _fmt_age(seconds):
@@ -74,6 +87,9 @@ class GeneratorState:
         # Fields whose value was restored from disk and not yet reported in
         # this run (see persist.py).
         self._restored = set()
+        # Optional callable(received_ts, code, label, controller_time_iso) per
+        # controller event (see persist.start_event_log).
+        self._event_sink = None
 
     @property
     def rdc_connected(self):
@@ -153,6 +169,10 @@ class GeneratorState:
         if buf:
             self.last_rx = time.time()
         for rid, vlen, val in iter_tlv_records(buf):
+            if rid == EVENT_PARAM and self._ingest_events(rid, vlen, val):
+                continue
+            if rid == ACTIVE_CONDITIONS_PARAM and self._ingest_active_conditions(rid, vlen, val):
+                continue
             meta = PARAM_MAP.get(rid)
             if meta is None:
                 self._note_unmapped(rid, vlen, val)
@@ -167,6 +187,48 @@ class GeneratorState:
             self.update(name, decoded)
             if changed:
                 self._emit_change(time.time(), rid, name, vlen, decoded, val.hex())
+
+    def set_event_sink(self, fn):
+        self._event_sink = fn
+
+    def _ingest_events(self, rid, vlen, val):
+        """Controller event record(s): what just happened, with its own time."""
+        records = parse_event_records(val)
+        if not records:
+            return False
+        now = time.time()
+        for code, ticks in records:
+            label = event_label(code)
+            when = _ticks_to_naive(ticks)
+            with self.lock:
+                self._events.appendleft({
+                    "ts": datetime.now().strftime("%H:%M:%S"),
+                    "msg": f"Controller: {label} (code {code}"
+                           + (f", controller time {when:%H:%M:%S})" if when else ")"),
+                })
+            self.update("lastEventCode", code)
+            self.update("lastEvent", label)
+            if ticks:
+                self.update("lastEventTime", ticks)
+            sink = self._event_sink
+            if sink is not None:
+                try:
+                    sink(now, code, label, when.isoformat(sep=" ") if when else "")
+                except Exception as e:
+                    print(f"[state] event sink failed: {e}", flush=True)
+        self._emit_change(now, rid, "controllerEvent", vlen,
+                          ",".join(str(c) for c, _ in records), val.hex())
+        return True
+
+    def _ingest_active_conditions(self, rid, vlen, val):
+        """Codes of the conditions the controller currently lists as active."""
+        records = parse_event_records(val)
+        if not records and val != b"\x00\x00\x00\x00":
+            return False
+        codes = ",".join(str(c) for c in sorted(c for c, _ in records)) or "none"
+        self.update("activeConditionCodes", codes)
+        self._emit_change(time.time(), rid, "activeConditions", vlen, codes, val.hex())
+        return True
 
     _UNMAPPED_MAX = 2000
     _UNMAPPED_HISTORY = 20

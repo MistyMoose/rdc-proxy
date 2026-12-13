@@ -61,3 +61,39 @@ def start_value_persistence(cfg, state):
     interval = float(cfg.get("persist_interval_s", 30))
     threading.Thread(target=_loop, args=(cfg, state, interval), daemon=True).start()
     return True
+
+
+# ── Controller event history ───────────────────────────────────────────────
+
+EVENT_HEADER = "received,controller_time,code,label\n"
+
+
+def events_path(cfg):
+    return os.path.join(cfg.get("config_dir", "/etc/rdc-proxy"), "events.csv")
+
+
+def start_event_log(cfg, state):
+    """Append every controller event to <config_dir>/events.csv: a local run
+    history that does not depend on the cloud."""
+    if not cfg.get("event_log", True):
+        return False
+    path = events_path(cfg)
+    lock = threading.Lock()
+
+    def write(received_ts, code, label, controller_time):
+        from datetime import datetime
+        line = "{},{},{},{}\n".format(
+            datetime.fromtimestamp(received_ts).isoformat(timespec="seconds"),
+            controller_time, code, label.replace(",", " "))
+        with lock:
+            try:
+                new = not os.path.exists(path) or os.path.getsize(path) == 0
+                with open(path, "a") as f:
+                    if new:
+                        f.write(EVENT_HEADER)
+                    f.write(line)
+            except OSError as e:
+                print(f"[persist] event log write failed: {e}", flush=True)
+
+    state.set_event_sink(write)
+    return True

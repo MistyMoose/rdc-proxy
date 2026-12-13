@@ -30,7 +30,24 @@ PARAM_MAP = {
     0x05E2: ("maintHoursSinceLast",   "div10", "h"),
     0x05DC: ("timestamp",             "raw",   ""),
     0x058D: ("serialNumber",          "str",   ""),
+    0x0597: ("controllerHardwareVersion", "str", ""),    # e.g. "GC118668-1" (from dgrnbrg/rdc-proxy)
+    0x05AD: ("engineModel",           "str",   ""),      # e.g. "CH-1006"
     0x05A3: ("modelCode",             "str",   ""),
+    # Controller dates, as .NET ticks in the controller's local time.
+    0x05EC: ("lastMaintenanceTime",   "raw",   ""),
+    0x0602: ("nextMaintenanceTime",   "raw",   ""),
+    0x0E14: ("nextExerciseTime",      "raw",   ""),
+    # AC power telemetry, mappings taken from dgrnbrg/rdc-proxy. Not yet seen
+    # on a 26RCA: an unloaded exercise never reported them.
+    0x052D: ("generatorLoadW",              "div10", "W"),
+    0x0533: ("generatorLoadW_2",            "div10", "W"),
+    0x0535: ("generatorLoadPercent",        "raw",   "%"),
+    0x054C: ("generatorCurrentA",           "div10", "A"),
+    0x0519: ("generatorPowerFactor",        "raw",   "%"),
+    0x051D: ("generatorApparentPowerVA",    "div10", "VA"),
+    0x0523: ("generatorApparentPowerVA_2",  "div10", "VA"),
+    0x0525: ("generatorReactivePowerVAR",   "div10", "VAR"),
+    0x052B: ("generatorReactivePowerVAR_2", "div10", "VAR"),
     0x0960: ("engineState",           "raw",   ""),
     # Found on a 26RCA (RDC2 fw 4.0.3) from an unloaded exercise, 2026-12-13.
     # 0x0960 never appears on that unit; 0x0961 carries the state instead:
@@ -126,4 +143,44 @@ def describe_raw(val, vlen):
     text = val.rstrip(b"\x00")
     if text and all(32 <= b < 127 for b in text):
         out["text"] = text.decode("ascii")
+    return out
+
+
+# ── Controller events ──────────────────────────────────────────────────────
+# 0x2715 carries the event(s) that just happened; 0x2714 lists the conditions
+# currently active. Both are a u32 count followed by 50-byte records that
+# start with a u16 code; event records also hold a timestamp (.NET ticks,
+# controller local time) at record offset 2. Neither is part of the connect
+# dump: they are only sent when something happens.
+EVENT_PARAM = 0x2715
+ACTIVE_CONDITIONS_PARAM = 0x2714
+EVENT_RECORD_LEN = 50
+
+# Labels inferred from the timing of one unloaded exercise on a 26RCA; the
+# cloud's "last run" time equals the timestamp of event 125.
+EVENT_LABELS = {
+    170: "Exercise started",
+    173: "Exercise ended",
+    125: "Engine start",
+    126: "Engine stopped",
+}
+
+
+def event_label(code):
+    return EVENT_LABELS.get(code, f"Event {code}")
+
+
+def parse_event_records(val):
+    """[(code, ticks_or_None), ...] from a 0x2715 / 0x2714 value; [] if malformed."""
+    if len(val) < 4:
+        return []
+    count = struct.unpack_from("<I", val, 0)[0]
+    if count > 64 or len(val) != 4 + count * EVENT_RECORD_LEN:
+        return []
+    out = []
+    for i in range(count):
+        off = 4 + i * EVENT_RECORD_LEN
+        code = struct.unpack_from("<H", val, off)[0]
+        ticks = struct.unpack_from("<q", val, off + 2)[0]
+        out.append((code, ticks if ticks > 0 else None))
     return out
