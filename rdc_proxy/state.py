@@ -235,6 +235,14 @@ class GeneratorState:
             return "unknown", "utility absent, engine not reported running"
         return "unknown", f"utility voltage low ({util_v} V)"
 
+    def get_power_source(self):
+        """(source, reason, utility_age_s) — see _power_source."""
+        with self.lock:
+            now = time.time()
+            source, reason = self._power_source(now)
+            util_ts = self.value_timestamps.get("utilityVoltageV")
+            return source, reason, (round(now - util_ts, 1) if util_ts else None)
+
     def get_display_mode(self):
         with self.lock:
             return self._display_mode()

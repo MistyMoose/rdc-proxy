@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta
 import json
 import re
+import threading
+import time
 
 from rdc_proxy.wire import PARAM_MAP
 
@@ -39,6 +41,14 @@ FIELD_META = {
 }
 
 DEVICE_FIELDS = {"modelCode", "serialNumber"}
+
+# Derived sensor: what is feeding the house, decided by GeneratorState from
+# fresh readings only. Published on change and re-published periodically,
+# because it also changes when readings go stale or the RDC disconnects —
+# not only when a field updates.
+POWER_SOURCE_FIELD = "powerSource"
+POWER_SOURCE_OPTIONS = ["utility", "generator", "unknown"]
+FIELD_META[POWER_SOURCE_FIELD] = {"device_class": "enum", "options": POWER_SOURCE_OPTIONS}
 
 
 def _slug(value):
@@ -96,6 +106,10 @@ class MqttPublisher:
         self._serial_number = None
         self._model_code = None
         self._availability_online = False
+        self._power_source_sent = None
+        self._power_source_sent_at = 0.0
+        self.power_source_interval = float(cfg.get("power_source_interval_s", 5))
+        self.power_source_heartbeat = float(cfg.get("power_source_heartbeat_s", 60))
 
     def _make_client(self, client_factory):
         if client_factory:
@@ -128,6 +142,9 @@ class MqttPublisher:
         )
         self.client.loop_start()
         state.add_update_listener(self.publish_update)
+        threading.Thread(
+            target=self._power_source_loop, args=(state,), daemon=True
+        ).start()
         print(
             f"[mqtt] publishing to {self.cfg['host']}:{int(self.cfg.get('port', 1883))}",
             flush=True,
@@ -136,6 +153,39 @@ class MqttPublisher:
     def _on_connect(self, client, _userdata, _flags, reason_code, _properties=None):
         if reason_code == 0 or str(reason_code) == "Success":
             self.publish_availability(True)
+
+    def _power_source_loop(self, state):
+        while True:
+            time.sleep(self.power_source_interval)
+            try:
+                self.publish_power_source(state)
+            except Exception as e:
+                print(f"[mqtt] power source publish failed: {e}", flush=True)
+
+    def publish_power_source(self, state, now=None):
+        """Publish the derived power source if it changed or the heartbeat is due."""
+        now = time.time() if now is None else now
+        source, reason, utility_age_s = state.get_power_source()
+        current = (source, reason)
+        due = (now - self._power_source_sent_at) >= self.power_source_heartbeat
+        if current == self._power_source_sent and not due:
+            return False
+        self._publish_discovery(POWER_SOURCE_FIELD)
+        self.client.publish(
+            _topic(self.base_topic, POWER_SOURCE_FIELD, "attributes"),
+            json.dumps({"reason": reason, "utility_age_s": utility_age_s}, sort_keys=True),
+            qos=self.qos,
+            retain=self.retain,
+        )
+        self.client.publish(
+            _topic(self.base_topic, POWER_SOURCE_FIELD),
+            source,
+            qos=self.qos,
+            retain=self.retain,
+        )
+        self._power_source_sent = current
+        self._power_source_sent_at = now
+        return True
 
     def publish_availability(self, online):
         payload = "online" if online else "offline"
@@ -224,6 +274,8 @@ class MqttPublisher:
         if unit:
             payload["unit_of_measurement"] = HA_UNITS.get(unit, unit)
         payload.update(FIELD_META.get(field, {}))
+        if field == POWER_SOURCE_FIELD:
+            payload["json_attributes_topic"] = _topic(self.base_topic, field, "attributes")
 
         self.client.publish(
             _topic(self.discovery_prefix, "sensor", device_id, field, "config"),

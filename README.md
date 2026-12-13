@@ -26,6 +26,11 @@ Changes from upstream:
   unless a utility-voltage reading newer than `power_source_max_age_s`
   (default 120) supports "Utility" or "Generator". `/api/status` carries
   `power_source`, `power_source_reason` and `utility_age_s`.
+- **Power source over MQTT.** The same derived value is published as a Home
+  Assistant enum sensor ("Power Source": `utility` / `generator` /
+  `unknown`) with the reason and the utility reading's age as attributes. It
+  is re-evaluated every 5 seconds, so it turns `unknown` when readings go
+  stale or the RDC disconnects.
 - **Parameter change log.** With `"param_log": true`, every value change
   (mapped or not) is appended to `<config_dir>/param-log.csv`, rotated once at
   `param_log_max_mb` (default 20), downloadable at `/param-log.csv`.

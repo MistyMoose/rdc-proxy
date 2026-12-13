@@ -226,3 +226,55 @@ def test_first_update_publishes_online_if_connect_callback_did_not():
         if item == ("rdc_proxy/status", "online", 0, True)
     ]
     assert len(online_publishes) == 1
+
+
+def _power_source_msgs(client):
+    return [(t, p) for t, p, _q, _r in client.published if "powerSource" in t or "power_source" in t]
+
+
+def test_power_source_is_published_with_discovery_and_reason(fresh_state, isolated_cfg):
+    client = FakeMqttClient()
+    pub = MqttPublisher(_cfg(device_id="gen1"), client_factory=lambda: client)
+    fresh_state.rdc_connected = True
+    fresh_state.update("utilityVoltageV", 248.3)
+
+    assert pub.publish_power_source(fresh_state, now=1000.0) is True
+    msgs = dict(_power_source_msgs(client))
+    topics = list(msgs)
+    cfg_topic = next(t for t in topics if t.endswith("/config"))
+    disc = json.loads(msgs[cfg_topic])
+    state_topic = disc["state_topic"]
+    assert msgs[state_topic] == "utility"
+    assert disc["device_class"] == "enum" and disc["options"] == ["utility", "generator", "unknown"]
+    assert disc["name"] == "Power Source" and "unit_of_measurement" not in disc
+    attrs = json.loads(msgs[disc["json_attributes_topic"]])
+    assert "248.3" in attrs["reason"] and attrs["utility_age_s"] is not None
+
+
+def test_power_source_only_republished_on_change_or_heartbeat(fresh_state, isolated_cfg):
+    client = FakeMqttClient()
+    pub = MqttPublisher(_cfg(device_id="gen1"), client_factory=lambda: client)
+    fresh_state.rdc_connected = True
+    fresh_state.update("utilityVoltageV", 248.3)
+
+    assert pub.publish_power_source(fresh_state, now=1000.0) is True
+    assert pub.publish_power_source(fresh_state, now=1005.0) is False          # unchanged
+    assert pub.publish_power_source(fresh_state, now=1061.0) is True           # heartbeat
+
+    fresh_state.value_timestamps["utilityVoltageV"] -= 500                      # reading goes stale
+    assert pub.publish_power_source(fresh_state, now=1066.0) is True
+    states = [p for t, p in _power_source_msgs(client) if t.endswith("powerSource")]
+    assert states == ["utility", "utility", "unknown"]
+
+
+def test_power_source_reports_generator_and_disconnect(fresh_state, isolated_cfg):
+    client = FakeMqttClient()
+    pub = MqttPublisher(_cfg(device_id="gen1"), client_factory=lambda: client)
+    fresh_state.rdc_connected = True
+    fresh_state.update("utilityVoltageV", 0.0)
+    fresh_state.update("engineSpeedRpm", 3600)
+    pub.publish_power_source(fresh_state, now=1000.0)
+    fresh_state.rdc_connected = False
+    pub.publish_power_source(fresh_state, now=1005.0)
+    states = [p for t, p in _power_source_msgs(client) if t.endswith("powerSource")]
+    assert states == ["generator", "unknown"]
