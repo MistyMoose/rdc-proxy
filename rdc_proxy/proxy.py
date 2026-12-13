@@ -100,19 +100,51 @@ async def forward_and_tap(src_reader, dst_writer, tap_fn, label=""):
 
 # ── Connection lifecycle / mode dispatch ───────────────────────────────────
 
-def _local_ips():
-    """Best-effort set of this host's own IPs (for detecting non-TPROXY connects)."""
-    ips = {"0.0.0.0", "127.0.0.1", "::1"}
+def _interface_ips():
+    """IPv4 addresses assigned to this host's network interfaces (Linux)."""
+    ips = set()
     try:
-        import socket as _s
-        for info in _s.getaddrinfo(_s.gethostname(), None):
-            ips.add(info[4][0])
+        import fcntl
+        import struct
+        SIOCGIFADDR = 0x8915
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            for _idx, name in socket.if_nameindex():
+                try:
+                    req = struct.pack("256s", name[:15].encode())
+                    res = fcntl.ioctl(s.fileno(), SIOCGIFADDR, req)
+                    ips.add(socket.inet_ntoa(res[20:24]))
+                except OSError:
+                    continue
+        finally:
+            s.close()
     except Exception:
         pass
     return ips
 
 
-_LOCAL_IPS = _local_ips()
+def _local_ips():
+    """This host's own IPs, for telling a direct connection from a TPROXY one.
+
+    A TPROXY-diverted socket reports the *cloud's* address as its local
+    address; a direct connection (DNS-redirect deployments, no bridge)
+    reports one of ours. The hostname lookup alone is not enough: on Debian
+    the hostname usually maps to 127.0.1.1, so the LAN address was missed and
+    the proxy "relayed" to itself in a loop. Interface addresses and the
+    configured listen address are therefore included too. Evaluated per
+    connection so config and interface changes are picked up.
+    """
+    ips = {"0.0.0.0", "127.0.0.1", "::1"}
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            ips.add(info[4][0])
+    except Exception:
+        pass
+    ips |= _interface_ips()
+    listen = CFG.get("proxy_listen_addr")
+    if listen:
+        ips.add(listen)
+    return ips
 
 
 async def handle_rdc_connection(rdc_reader, rdc_writer):
@@ -123,7 +155,7 @@ async def handle_rdc_connection(rdc_reader, rdc_writer):
     if sock:
         try:
             orig_dst = sock.getsockname()
-            if orig_dst[0] in _LOCAL_IPS:
+            if orig_dst[0] in _local_ips():
                 orig_dst = None  # non-TPROXY connect to us directly
         except Exception:
             pass

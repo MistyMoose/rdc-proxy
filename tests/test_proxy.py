@@ -133,3 +133,15 @@ async def test_start_server_uses_configured_listen_address():
     finally:
         server.close()
         await server.wait_closed()
+
+
+def test_local_ips_include_loopback_and_interfaces():
+    ips = proxy_mod._local_ips()
+    assert "127.0.0.1" in ips
+    # every address the kernel reports for an interface must count as local
+    assert proxy_mod._interface_ips() <= ips
+
+
+def test_local_ips_include_configured_listen_addr(isolated_cfg):
+    isolated_cfg["proxy_listen_addr"] = "192.0.2.20"
+    assert "192.0.2.20" in proxy_mod._local_ips()
