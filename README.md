@@ -45,6 +45,17 @@ Changes from upstream:
   `running` / `unknown`) with the reason as an attribute. They
   are re-evaluated every 5 seconds, so it turns `unknown` when readings go
   stale or the RDC disconnects.
+- **More parameters decoded** (26RCA, RDC2 firmware 4.0.3, from a logged
+  unloaded exercise): engine state code `0x0961` (1 standby, 3 unloaded
+  exercise; `0x0960` never appears on this unit), target engine speed
+  `0x044D`, engine-running output `0x3750`, generator status code `0x05BF`,
+  seconds until next maintenance `0x0608`, and two unconfirmed readings
+  (governor position `0x0656`, engine start count `0x05E6`). Generator state
+  uses the controller's own state code when it has one. `0x0A4A`/`0x0A50`
+  are renamed from generatorVoltageV_3/_4 to atsGeneratorVoltageV(_B): they
+  are the generator voltage measured at the transfer switch. The secondary
+  engine speed `0x0663` is no longer published (it never returns to zero);
+  the old MQTT entities are removed automatically.
 - **Parameter change log.** With `"param_log": true`, every value change
   (mapped or not) is appended to `<config_dir>/param-log.csv`, rotated once at
   `param_log_max_mb` (default 20), downloadable at `/param-log.csv`.

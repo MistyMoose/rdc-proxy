@@ -13,8 +13,11 @@ PARAM_MAP = {
     0x0A62: ("engineFrequencyHz_2",   "div10", "Hz"),
     0x0536: ("generatorVoltageV",     "div10", "V"),
     0x053C: ("generatorVoltageV_2",   "div10", "V"),
-    0x0A4A: ("generatorVoltageV_3",   "div10", "V"),
-    0x0A50: ("generatorVoltageV_4",   "div10", "V"),
+    # Generator-side voltage as measured at the transfer switch: moves in the
+    # same coarse steps as utility voltage and is 0 when the engine is off.
+    # (Upstream called these generatorVoltageV_3/_4.)
+    0x0A4A: ("atsGeneratorVoltageV",   "div10", "V"),
+    0x0A50: ("atsGeneratorVoltageV_B", "div10", "V"),
     0x09E6: ("utilityVoltageV",       "div10", "V"),
     0x09EC: ("utilityVoltageV_B",     "div10", "V"),
     0x09FE: ("utilityFrequencyHz",    "div10", "Hz"),
@@ -29,6 +32,17 @@ PARAM_MAP = {
     0x058D: ("serialNumber",          "str",   ""),
     0x05A3: ("modelCode",             "str",   ""),
     0x0960: ("engineState",           "raw",   ""),
+    # Found on a 26RCA (RDC2 fw 4.0.3) from an unloaded exercise, 2026-12-13.
+    # 0x0960 never appears on that unit; 0x0961 carries the state instead:
+    # 1 = standby, 3 = unloaded full-speed exercise (other values not yet seen).
+    0x0961: ("engineStateCode",       "raw",   ""),
+    0x044D: ("engineTargetSpeedRpm",  "raw",   "RPM"),   # 3600 from start to stop, else 0
+    0x3750: ("engineRunningOutput",   "raw",   ""),      # 1 while the engine runs
+    0x05BF: ("generatorStatusCode",   "raw",   ""),      # 1 start, 17 running, 4/6 stopping, 15 idle
+    0x0608: ("maintenanceDueInS",     "raw",   "s"),     # counts down to the next-maintenance date
+    # Unconfirmed readings of what was observed:
+    0x0656: ("governorPositionPct",   "div10", "%"),     # ~102 at crank, 31-34 running, -2 at stop
+    0x05E6: ("engineStartCount",      "raw",   ""),      # reported once, shortly after start
     0x0A92: ("engineState_2",         "raw",   ""),
     0x378C: ("loadShed_HVAC_A",       "raw",   ""),
     0x3796: ("loadShed_HVAC_B",       "raw",   ""),

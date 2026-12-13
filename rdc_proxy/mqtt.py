@@ -20,11 +20,21 @@ FIELD_META = {
     "engineFrequencyHz": {"device_class": "frequency", "state_class": "measurement"},
     "engineFrequencyHz_2": {"device_class": "frequency", "state_class": "measurement"},
     "engineSpeedRpm": {"state_class": "measurement"},
-    "engineSpeedRpm_2": {"state_class": "measurement"},
     "generatorVoltageV": {"device_class": "voltage", "state_class": "measurement"},
     "generatorVoltageV_2": {"device_class": "voltage", "state_class": "measurement"},
-    "generatorVoltageV_3": {"device_class": "voltage", "state_class": "measurement"},
-    "generatorVoltageV_4": {"device_class": "voltage", "state_class": "measurement"},
+    "atsGeneratorVoltageV": {"device_class": "voltage", "state_class": "measurement",
+                             "name": "Generator Voltage at Transfer Switch"},
+    "atsGeneratorVoltageV_B": {"device_class": "voltage", "state_class": "measurement",
+                               "name": "Generator Voltage at Transfer Switch B"},
+    "engineStateCode": {"entity_category": "diagnostic"},
+    "engineRunningOutput": {"entity_category": "diagnostic"},
+    "engineTargetSpeedRpm": {"state_class": "measurement", "name": "Engine Target Speed"},
+    "generatorStatusCode": {"entity_category": "diagnostic"},
+    "maintenanceDueInS": {"device_class": "duration", "name": "Maintenance Due In"},
+    "governorPositionPct": {"state_class": "measurement", "entity_category": "diagnostic",
+                            "name": "Governor Position (unconfirmed)"},
+    "engineStartCount": {"state_class": "total_increasing", "entity_category": "diagnostic",
+                         "name": "Engine Start Count (unconfirmed)"},
     "lubeOilTempC": {"device_class": "temperature", "state_class": "measurement"},
     "maintHoursSinceLast": {"device_class": "duration", "state_class": "total_increasing"},
     "timestamp": {
@@ -41,6 +51,13 @@ FIELD_META = {
 }
 
 DEVICE_FIELDS = {"modelCode", "serialNumber"}
+
+# Decoded but not published: the secondary engine speed starts at -1024 and
+# never returns to 0 after a stop, so it is not a trustworthy reading.
+UNPUBLISHED_FIELDS = {"engineSpeedRpm_2"}
+# Sensors earlier versions published. Their discovery configs and retained
+# states are cleared once, so Home Assistant removes the stale entities.
+RETIRED_FIELDS = ("engineSpeedRpm_2", "generatorVoltageV_3", "generatorVoltageV_4")
 
 # Derived sensor: what is feeding the house, decided by GeneratorState from
 # fresh readings only. Published on change and re-published periodically,
@@ -111,6 +128,7 @@ class MqttPublisher:
         self._model_code = None
         self._availability_online = False
         self._derived_sent = {}      # field -> ((state, reason), sent_at)
+        self._retired_cleared = False
         self.power_source_interval = float(cfg.get("power_source_interval_s", 5))
         self.power_source_heartbeat = float(cfg.get("power_source_heartbeat_s", 60))
 
@@ -209,6 +227,8 @@ class MqttPublisher:
         self._availability_online = online
 
     def publish_update(self, field, value, _timestamp):
+        if field in UNPUBLISHED_FIELDS:
+            return
         if not self._availability_online:
             self.publish_availability(True)
         had_device_id = self._device_id() is not None
@@ -261,6 +281,13 @@ class MqttPublisher:
         if device_id is None:
             self._pending_discovery.add(field)
             return
+        if not self._retired_cleared:
+            self._retired_cleared = True
+            for old in RETIRED_FIELDS:
+                self.client.publish(
+                    _topic(self.discovery_prefix, "sensor", device_id, old, "config"),
+                    "", qos=self.qos, retain=True)
+                self.client.publish(_topic(self.base_topic, old), "", qos=self.qos, retain=True)
         if field in self._discovered and not force:
             return
         self._discovered.add(field)

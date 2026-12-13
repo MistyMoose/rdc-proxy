@@ -16,6 +16,11 @@ from rdc_proxy.config import CFG
 from rdc_proxy.wire import PARAM_MAP, decode_value, describe_raw, iter_tlv_records
 
 
+# engineStateCode (0x0961) values seen so far on a 26RCA / RDC2 fw 4.0.3.
+ENGINE_STATE_STANDBY = 1
+ENGINE_STATE_UNLOADED_EXERCISE = 3
+
+
 def _fmt_age(seconds):
     seconds = max(0, int(seconds))
     if seconds < 90:
@@ -281,7 +286,10 @@ class GeneratorState:
             return "unknown", problem
         rpm, age, running = self._engine_rpm(now)
         util_v = self.values.get("utilityVoltageV")
+        code = self.values.get("engineStateCode")
         if running:
+            if code == ENGINE_STATE_UNLOADED_EXERCISE:
+                return "exercise", f"controller reports unloaded exercise, engine at {rpm} RPM"
             if util_v is None:
                 return "unknown", f"engine running at {rpm} RPM, utility voltage not reported yet"
             if util_v < 10:
@@ -289,6 +297,16 @@ class GeneratorState:
             if util_v > 100:
                 return "exercise", f"engine at {rpm} RPM, utility present ({util_v} V)"
             return "unknown", f"engine at {rpm} RPM, utility voltage low ({util_v} V)"
+        if code == ENGINE_STATE_STANDBY and (
+                rpm is None or rpm <= 100
+                or self.value_timestamps.get("engineStateCode", 0) >= self.value_timestamps.get("engineSpeedRpm", 0)):
+            # The controller's own word, last reported and (it only reports
+            # changes) still current. A start shows up as engine speed first,
+            # which is handled above.
+            note = _fmt_age(now - self.value_timestamps.get("engineStateCode", now))
+            if "engineStateCode" in self._restored:
+                note += ", before the last restart"
+            return "standby", f"controller reports standby (last reported {note} ago)"
         if rpm is not None and rpm > 100 and "engineSpeedRpm" not in self._restored \
                 and self.rdc_connected_since is not None \
                 and self.value_timestamps["engineSpeedRpm"] >= self.rdc_connected_since:

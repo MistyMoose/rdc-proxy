@@ -302,3 +302,20 @@ def test_generator_state_is_published_as_enum_with_reason(fresh_state, isolated_
     assert states == ["unknown", "standby"]
     attrs = [json.loads(p) for t, p in msgs if t == disc["json_attributes_topic"]]
     assert "not connected" in attrs[0]["reason"] and "no engine activity" in attrs[1]["reason"]
+
+
+def test_unreliable_and_retired_sensors_are_removed_from_home_assistant():
+    client = FakeMqttClient()
+    pub = MqttPublisher(_cfg(device_id="gen1"), client_factory=lambda: client)
+    pub.publish_update("engineSpeedRpm_2", 3601, 0)                    # decoded, never published
+    assert client.published == []
+    pub.publish_update("atsGeneratorVoltageV", 244.1, 0)
+    msgs = {t: p for t, p, _q, _r in client.published}
+    for old in ("engineSpeedRpm_2", "generatorVoltageV_3", "generatorVoltageV_4"):
+        assert msgs[f"homeassistant/sensor/gen1/{old}/config"] == ""   # empty config = delete entity
+        assert msgs[f"rdc_proxy/{old}"] == ""
+    disc = json.loads(msgs["homeassistant/sensor/gen1/atsGeneratorVoltageV/config"])
+    assert disc["name"] == "Generator Voltage at Transfer Switch" and disc["device_class"] == "voltage"
+    n = len(client.published)
+    pub.publish_update("batteryVoltageV", 13.3, 0)
+    assert sum(1 for t, p, *_ in client.published[n:] if p == "") == 0  # cleared once only

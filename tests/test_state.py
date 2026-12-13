@@ -445,3 +445,51 @@ def test_connected_since_tracks_the_connection(fresh_state):
     assert fresh_state.rdc_connected_since == first
     fresh_state.rdc_connected = False
     assert fresh_state.rdc_connected_since is None
+
+
+# ── Controller-reported engine state (0x0961) ────────────────────────────
+
+def test_controller_standby_code_gives_standby_without_waiting(fresh_state, isolated_cfg):
+    _live_for(fresh_state, 5)                                          # well inside the settle window
+    assert fresh_state.snapshot()["generator_state"] == "unknown"
+    fresh_state.update("engineStateCode", 1)
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "standby" and "controller reports standby" in snap["generator_state_reason"]
+
+
+def test_controller_exercise_code_wins_over_utility_inference(fresh_state, isolated_cfg):
+    _live_for(fresh_state, 300)
+    fresh_state.update("engineSpeedRpm", 3600)
+    fresh_state.update("engineStateCode", 3)                           # utility voltage never reported
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "exercise" and "unloaded exercise" in snap["generator_state_reason"]
+
+
+def test_engine_speed_beats_an_old_standby_code(fresh_state, isolated_cfg):
+    # At a start, speed is reported ~10 s before the state code changes.
+    _live_for(fresh_state, 300)
+    fresh_state.update("utilityVoltageV", 248.3)
+    fresh_state.update("engineStateCode", 1)
+    fresh_state.update("engineSpeedRpm", 465)
+    assert fresh_state.snapshot()["generator_state"] == "exercise"
+
+
+def test_standby_code_after_a_speed_report_that_went_quiet(fresh_state, isolated_cfg):
+    _live_for(fresh_state, 600)
+    fresh_state.update("engineSpeedRpm", 3600)
+    fresh_state.value_timestamps["engineSpeedRpm"] -= 300              # stop was never reported...
+    fresh_state.update("engineStateCode", 1)                           # ...but the controller says standby
+    assert fresh_state.snapshot()["generator_state"] == "standby"
+
+
+def test_new_parameters_decode(fresh_state):
+    fresh_state.ingest_buffer(_frame([
+        (0x0961, struct.pack("<i", 3)), (0x044D, struct.pack("<i", 3600)), (0x3750, struct.pack("<i", 1)),
+        (0x05BF, struct.pack("<i", 17)), (0x0656, struct.pack("<i", 318)), (0x0A4A, struct.pack("<i", 2441)),
+        (0x0608, struct.pack("<q", 17264160)),
+    ]))
+    v = fresh_state.values
+    assert (v["engineStateCode"], v["engineTargetSpeedRpm"], v["engineRunningOutput"]) == (3, 3600, 1)
+    assert v["generatorStatusCode"] == 17 and v["governorPositionPct"] == 31.8
+    assert v["atsGeneratorVoltageV"] == 244.1 and v["maintenanceDueInS"] == 17264160
+    assert fresh_state.get_unmapped() == []
