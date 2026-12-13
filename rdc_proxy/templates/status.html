@@ -2,1665 +2,725 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RDC Local Proxy — Kohler Generator</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Generator monitor</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="Dashboard for a Kohler standby generator read locally by rdc-proxy. Four tabs: an overview with a power-flow diagram showing whether the home is on utility or generator, live readings with gauges and trend lines, a history of engine runs and controller events, and system details. Also called a generator status page or genset monitor.">
 <style>
-  /* ── Theme palettes ─────────────────────────────────────────────── */
-  :root {
-    /* Surfaces */
-    --bg-body: #0d0f14;
-    --bg-panel: #161920;
-    --bg-strip: #12141a;
-    --bg-strip-alt: #0f1117;
-    --bg-input: #0d0f14;
-    --bg-track: #1a1d24;
+/* Layout: an instrument panel. Sticky status bar, four icon tabs, cards on a
+   cool neutral ground; one signature element, the power-flow diagram. */
+:root {
+  --bg: #F1F4F6; --surface: #FFFFFF; --sunken: #E8ECF0; --ink: #15202B; --muted: #5A6878;
+  --faint: #8794A2; --line: #D9E0E6; --accent: #0B6E8A; --accent-ink: #FFFFFF;
+  --ok: #1B8348; --ok-bg: #E2F3E9; --warn: #A66A00; --warn-bg: #FBF0D9;
+  --crit: #BC3528; --crit-bg: #FBE6E3; --idle: #667383; --idle-bg: #E6EAEE;
+  --shadow: 0 1px 2px rgba(21,32,43,.06), 0 4px 14px rgba(21,32,43,.05);
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --r: 14px;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0E1317; --surface: #161D23; --sunken: #1D262E; --ink: #E7EDF2; --muted: #9AA8B5;
+  --faint: #6F7D8A; --line: #26323B; --accent: #56BBD6; --accent-ink: #08222B;
+  --ok: #4FC98D; --ok-bg: #143324; --warn: #E6B450; --warn-bg: #3A2D10;
+  --crit: #F27E70; --crit-bg: #401B17; --idle: #93A1AE; --idle-bg: #222C34;
+  --shadow: 0 1px 2px rgba(0,0,0,.3); color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0E1317; --surface: #161D23; --sunken: #1D262E; --ink: #E7EDF2; --muted: #9AA8B5;
+  --faint: #6F7D8A; --line: #26323B; --accent: #56BBD6; --accent-ink: #08222B;
+  --ok: #4FC98D; --ok-bg: #143324; --warn: #E6B450; --warn-bg: #3A2D10;
+  --crit: #F27E70; --crit-bg: #401B17; --idle: #93A1AE; --idle-bg: #222C34;
+  --shadow: 0 1px 2px rgba(0,0,0,.3); color-scheme: dark }
 
-    /* Text */
-    --text: #c8cdd6;
-    --text-muted: #7a8494;
-    --text-dim: #555;
-    --text-soft: #8a94a4;
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.45 var(--sans); -webkit-font-smoothing: antialiased; }
+[hidden] { display: none !important; }
+button, input, select { font: inherit; color: inherit; }
+a { color: var(--accent); }
+h1, h2, h3 { margin: 0; text-wrap: balance; }
+.num { font-variant-numeric: tabular-nums; }
+.wrap { max-width: 1180px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+svg.ico { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
-    /* Borders */
-    --border: #252932;
-    --border-strong: #333;
-    --border-faint: #1a1d24;
-    --border-accent: #1a4a2a;
+/* ── Top bar ── */
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--surface); }
+header.bar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 9; background: var(--surface); border-bottom: 1px solid var(--line); }
+.bar-top { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; padding-block: 12px 10px; }
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; margin-right: auto; }
+.brand-mark { width: 34px; height: 34px; border-radius: 10px; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; flex: none; }
+.brand h1 { font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
+.brand small { display: block; color: var(--muted); font-size: 12px; font-family: var(--mono); }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: var(--idle-bg); color: var(--idle); white-space: nowrap; }
+.chip svg.ico { width: 15px; height: 15px; }
+.chip.ok { background: var(--ok-bg); color: var(--ok); } .chip.warn { background: var(--warn-bg); color: var(--warn); } .chip.crit { background: var(--crit-bg); color: var(--crit); }
+.link { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--idle); }
+.dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); } .dot.crit { background: var(--crit); box-shadow: 0 0 0 3px var(--crit-bg); }
+.iconbtn { width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--line); background: transparent; display: grid; place-items: center; cursor: pointer; color: var(--muted); }
+.iconbtn:hover { color: var(--ink); border-color: var(--faint); }
+nav.tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+nav.tabs::-webkit-scrollbar { display: none; }
+.tab { display: inline-flex; align-items: center; gap: 8px; padding: 10px 14px; border: 0; background: none; cursor: pointer; color: var(--muted); font-weight: 600; font-size: 14px; border-bottom: 2.5px solid transparent; white-space: nowrap; }
+.tab:hover { color: var(--ink); }
+.tab[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 
-    /* Chip backgrounds (tinted tiles behind semantic text) */
-    --chip-neutral-bg: #1e2028;
-    --chip-green-bg:   #0e2a1a;
-    --chip-red-bg:     #2a0e0e;
-    --chip-yellow-bg:  #2a2a0e;
-    --chip-amber-bg:   #2a1a0e;
+/* ── Cards & grid ── */
+main { padding-block: 20px 48px; display: grid; gap: 16px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 18px 20px; box-shadow: var(--shadow); min-width: 0; }
+.card > h2, .sec-h { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin-bottom: 14px; }
+.card > h2 .ico, .sec-h .ico { width: 17px; height: 17px; }
+.card > h2 .more { margin-left: auto; letter-spacing: 0; text-transform: none; font-weight: 600; font-size: 13px; }
+.grid { display: grid; gap: 16px; }
+.g2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+.g4 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
+.banner { background: var(--warn-bg); color: var(--warn); border-radius: 10px; padding: 9px 14px; font-size: 13px; font-weight: 600; }
 
-    /* Semantic text — swapped darker in light mode for contrast */
-    --color-green:       #3ddc84;
-    --color-red:         #e05252;
-    --color-red-bright:  #d94b4b;
-    --color-yellow:      #dcdc3d;
-    --color-amber:       #e3a34c;
-    --color-amber-alt:   #e0a852;
-    --color-blue:        #5b9cf6;
-    --color-gold:        #dcc43d;
-    --color-gold-bright: #f6c75b;
+/* ── Hero ── */
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 20px 28px; align-items: center; }
+@media (max-width: 760px) { .hero { grid-template-columns: 1fr; } }
+.state-word { font-size: clamp(30px, 5vw, 44px); font-weight: 700; letter-spacing: -.025em; line-height: 1.05; }
+.state-word.ok { color: var(--ok); } .state-word.warn { color: var(--warn); } .state-word.crit { color: var(--crit); } .state-word.idle { color: var(--idle); }
+.hero p { margin: 8px 0 0; color: var(--muted); max-width: 42ch; }
+.hero .src { margin-top: 16px; font-size: 17px; font-weight: 600; color: var(--ink); }
+.flow { width: 100%; height: auto; display: block; }
+.flow .node { fill: var(--sunken); stroke: var(--line); stroke-width: 1.5; }
+.flow .node.on { fill: var(--ok-bg); stroke: var(--ok); } .flow .node.gen.on { fill: var(--warn-bg); stroke: var(--warn); }
+.flow .glyph { fill: none; stroke: var(--faint); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.flow .on + .glyph, .flow .glyph.on { stroke: var(--ok); } .flow .glyph.gen.on { stroke: var(--warn); }
+.flow text { font: 600 12.5px var(--sans); fill: var(--muted); text-anchor: middle; }
+.flow text.val { font: 600 12px var(--mono); fill: var(--faint); }
+.flow .wire { fill: none; stroke: var(--line); stroke-width: 4; stroke-linecap: round; stroke-dasharray: 2 9; }
+.flow .wire.live { stroke: var(--ok); stroke-dasharray: 10 8; animation: flow 1.1s linear infinite; }
+.flow .wire.live.gen { stroke: var(--warn); }
+.flow .switch { fill: var(--surface); stroke: var(--faint); stroke-width: 2; }
+.flow .blade { stroke: var(--ink); stroke-width: 4; stroke-linecap: round; transition: transform .5s; transform-origin: 300px 118px; }
+@media (max-width: 560px) { .flow text { font-size: 23px; } .flow text.val { font-size: 19px; } .ev { grid-template-columns: 28px minmax(0, 1fr); } .ev .ew { grid-column: 2; text-align: left; } .search { max-width: none; flex-basis: 100%; } .tab { padding: 10px 9px; gap: 6px; font-size: 13.5px; } .tab .ico { width: 17px; height: 17px; } }
+@keyframes flow { to { stroke-dashoffset: -18; } }
+@media (prefers-reduced-motion: reduce) { .flow .wire.live { animation: none; } .flow .blade { transition: none; } }
 
-    /* Gauge band colors — kept vivid in both themes so bars read */
-    --band-green:  #3ddc84;
-    --band-yellow: #e3a34c;
-    --band-red:    #e05252;
+/* ── Alerts ── */
+.alerts { display: grid; gap: 8px; }
+.alert { display: flex; gap: 12px; align-items: flex-start; padding: 12px 16px; border-radius: 12px; background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+.alert.crit { background: var(--crit-bg); color: var(--crit); } .alert.info { background: var(--idle-bg); color: var(--idle); }
+.alert span { color: var(--ink); font-weight: 400; }
+.alert button { margin-left: auto; flex: none; }
 
-    /* Misc */
-    --needle: #fff;
-    --modal-backdrop: rgba(0, 0, 0, 0.6);
-  }
+/* ── Tiles ── */
+.tile { display: grid; gap: 4px; }
+.tile .lab { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.tile .lab .ico { width: 17px; height: 17px; }
+.tile .big { font-size: 30px; font-weight: 700; letter-spacing: -.02em; line-height: 1.15; }
+.tile .big small { font-size: 15px; font-weight: 600; color: var(--muted); margin-left: 3px; letter-spacing: 0; }
+.tile .sub { color: var(--muted); font-size: 13px; }
+.range { position: relative; height: 6px; border-radius: 3px; background: var(--sunken); margin-top: 8px; }
+.range i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--ok); opacity: .35; }
+.range b { position: absolute; top: -4px; width: 4px; height: 14px; border-radius: 2px; background: var(--ink); transform: translateX(-2px); }
 
-  [data-theme="light"] {
-    --bg-body: #f5f7fa;
-    --bg-panel: #ffffff;
-    --bg-strip: #eceff3;
-    --bg-strip-alt: #f0f2f6;
-    --bg-input: #ffffff;
-    --bg-track: #e3e7ec;
+/* ── Rows ── */
+.rows { display: grid; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 14px; padding: 9px 0; border-top: 1px solid var(--line); align-items: baseline; }
+.row:first-child { border-top: 0; padding-top: 0; }
+.row .k { color: var(--muted); } .row .v { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+.row .v small { font-weight: 500; color: var(--muted); }
+.row .age { grid-column: 1 / -1; font-size: 12px; color: var(--faint); text-align: right; margin-top: -2px; }
+.row .v.mono { font-family: var(--mono); font-size: 13.5px; font-weight: 500; }
+.note { color: var(--muted); font-size: 13.5px; margin: 0; }
+.shed { display: flex; gap: 8px; flex-wrap: wrap; }
+.shed .chip { font-weight: 600; }
 
-    --text: #1f2530;
-    --text-muted: #5a6472;
-    --text-dim: #9aa3ae;
-    --text-soft: #4e5663;
+/* ── Gauges ── */
+.gauges { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 12px; }
+.gauge { text-align: center; min-width: 0; }
+.gauge svg { width: 100%; max-width: 190px; height: auto; }
+.gauge .trk { fill: none; stroke: var(--sunken); stroke-width: 10; stroke-linecap: round; }
+.gauge .band { fill: none; stroke: var(--ok); stroke-width: 10; opacity: .32; }
+.gauge .needle { stroke: var(--ink); stroke-width: 3; stroke-linecap: round; transition: transform .6s cubic-bezier(.3,1.3,.5,1); transform-origin: 80px 80px; }
+.gauge .hub { fill: var(--ink); }
+.gauge .gv { font: 700 22px var(--sans); fill: var(--ink); text-anchor: middle; font-variant-numeric: tabular-nums; }
+.gauge .gu { font: 600 11px var(--sans); fill: var(--muted); text-anchor: middle; }
+.gauge .gt { font: 500 9.5px var(--mono); fill: var(--faint); }
+.gauge.off .needle, .gauge.off .hub { opacity: .25; } .gauge.off .gv { fill: var(--faint); }
+.gauge .gl { font-size: 13px; font-weight: 600; color: var(--muted); margin-top: -4px; }
+.gauge .ga { font-size: 11.5px; color: var(--faint); min-height: 1.3em; }
+@media (prefers-reduced-motion: reduce) { .gauge .needle { transition: none; } }
 
-    --border: #d8dde4;
-    --border-strong: #c3c9d2;
-    --border-faint: #e3e7ec;
-    --border-accent: #a2d9b8;
+/* ── Trends ── */
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; margin-left: auto; }
+.seg button { border: 0; background: none; padding: 5px 11px; font-size: 12.5px; font-weight: 600; color: var(--muted); cursor: pointer; letter-spacing: 0; text-transform: none; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.trends { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 14px 22px; }
+.trend .th { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; color: var(--muted); font-weight: 600; }
+.trend .th b { color: var(--ink); font-size: 15px; }
+.trend svg { width: 100%; height: 64px; display: block; margin-top: 4px; }
+.trend .ln { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linejoin: round; }
+.trend .ar { fill: var(--accent); opacity: .1; }
+.trend .gr { stroke: var(--line); stroke-width: 1; }
+.trend .end { fill: var(--accent); }
+.trend .tf { display: flex; justify-content: space-between; font: 500 11px var(--mono); color: var(--faint); }
+.trend .empty { height: 64px; display: grid; place-items: center; color: var(--faint); font-size: 12.5px; background: var(--sunken); border-radius: 8px; margin-top: 4px; }
 
-    --chip-neutral-bg: #e8ecf1;
-    --chip-green-bg:   #d9f2e3;
-    --chip-red-bg:     #faddd9;
-    --chip-yellow-bg:  #f5efcb;
-    --chip-amber-bg:   #f9e0c4;
+/* ── History ── */
+.tblwrap { overflow-x: auto; margin: 0 -4px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th { text-align: left; font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); padding: 0 12px 8px 4px; white-space: nowrap; }
+td { padding: 10px 12px 10px 4px; border-top: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
+td.wrapc { white-space: normal; min-width: 14ch; }
+td.dim { color: var(--muted); }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.fchip { border: 1px solid var(--line); background: none; border-radius: 999px; padding: 5px 12px; font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer; }
+.fchip[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.search { margin-left: auto; min-width: 0; flex: 1 1 160px; max-width: 260px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.ev { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--line); align-items: center; }
+.ev:first-child { border-top: 0; }
+.ev .ei { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--idle-bg); color: var(--idle); }
+.ev .ei .ico { width: 16px; height: 16px; }
+.ev.run .ei { background: var(--warn-bg); color: var(--warn); } .ev.transfer .ei { background: var(--crit-bg); color: var(--crit); } .ev.exercise .ei { background: var(--ok-bg); color: var(--ok); }
+.ev .et { font-weight: 600; overflow-wrap: anywhere; } .ev .ew { color: var(--muted); font-size: 13px; white-space: nowrap; text-align: right; }
+.ev .ec { grid-column: 2 / -1; color: var(--faint); font: 500 11.5px var(--mono); margin-top: -2px; }
+.btn { border: 1px solid var(--line); background: var(--surface); border-radius: 9px; padding: 8px 14px; font-weight: 600; cursor: pointer; text-decoration: none; color: var(--ink); display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
+.btn:hover { border-color: var(--faint); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn .ico { width: 16px; height: 16px; }
+.center { display: flex; justify-content: center; margin-top: 12px; }
+.empty-state { text-align: center; color: var(--muted); padding: 22px 8px; }
 
-    --color-green:       #1b7f47;
-    --color-red:         #b93434;
-    --color-red-bright:  #a82c2c;
-    --color-yellow:      #7a6a12;
-    --color-amber:       #a16b1b;
-    --color-amber-alt:   #9c6f16;
-    --color-blue:        #2563c7;
-    --color-gold:        #8a7018;
-    --color-gold-bright: #a1831f;
-
-    --needle: #1f2530;
-    --modal-backdrop: rgba(30, 40, 60, 0.35);
-  }
-
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  body { background: var(--bg-body); color: var(--text); font-family: -apple-system, 'Segoe UI', sans-serif; }
-
-  header {
-    background: var(--bg-panel); padding: 16px 24px;
-    border-bottom: 1px solid var(--border);
-    display: flex; justify-content: space-between; align-items: center;
-    gap: 16px; flex-wrap: wrap;
-  }
-  header h1 { font-size: 18px; font-weight: 600; }
-  header h1 .ident {
-    font-weight: 400; color: var(--text-muted); margin-left: 10px;
-  }
-
-  .header-left  { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
-  .header-right { display: flex; align-items: center; gap: 8px; }
-
-  /* Inline Generator State (sits next to title) */
-  .gen-state-inline {
-    display: inline-flex; align-items: center; gap: 10px;
-  }
-  .gen-state-inline .label {
-    font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 1.2px;
-  }
-  #gen-state-pill {
-    padding: 5px 14px; border-radius: 6px; font-size: 13px; font-weight: 700;
-    letter-spacing: 0.8px; text-transform: uppercase;
-  }
-
-  #conn-strip {
-    font-size: 11px; font-family: 'SF Mono', Consolas, monospace;
-    color: var(--text-dim); padding: 4px 24px; background: var(--bg-strip);
-    border-bottom: 1px solid var(--border-faint);
-    display: flex; justify-content: space-between; align-items: center;
-  }
-  #conn-strip .on  { color: var(--color-green); }
-  #conn-strip .off { color: var(--color-red); }
-  #conn-strip .warn { color: var(--color-amber); }
-  #conn-strip .version { color: var(--text-muted); font-weight: 600; }
-
-  #proxy-explain {
-    font-size: 12px; font-family: 'SF Mono', Consolas, monospace;
-    color: var(--text-muted); padding: 6px 24px; background: var(--bg-strip-alt);
-    border-bottom: 1px solid var(--border-faint);
-  }
-  #proxy-explain .proxy  { color: var(--color-green); }
-  #proxy-explain .local  { color: var(--color-gold); }
-  #proxy-explain .wait   { color: var(--color-amber-alt); }
-  #proxy-explain .error  { color: var(--color-red); }
-  #proxy-explain .count  { color: var(--text); font-weight: 600; }
-
-  .mode-standby  { background: var(--chip-green-bg);  color: var(--color-green); }
-  .mode-exercise { background: var(--chip-yellow-bg); color: var(--color-yellow); }
-  .mode-running  { background: var(--chip-red-bg);    color: var(--color-red); }
-  .mode-waiting  { background: var(--chip-neutral-bg); color: var(--text-muted); }
-
-  .dashboard {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-    gap: 16px; padding: 20px 24px;
-  }
-
-  .card {
-    background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px;
-  }
-  .card h3 {
-    font-size: 11px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.8px;
-    margin-bottom: 12px; font-weight: 600;
-  }
-  .card.full { grid-column: 1 / -1; }
-  .card.highlight { border-color: var(--color-red); }
-
-  /* ── Linear Gauge ─────────────────────────────────── */
-  .gauge-linear {
-    margin: 8px 0;
-    /* Reserve enough height for the no-data overlay before the gauge
-       has been populated by the first poll (label row + track + margin). */
-    min-height: 46px;
-  }
-  .gauge-linear .gauge-label {
-    display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px;
-  }
-  .gauge-linear .gauge-label .val {
-    font-family: 'SF Mono', Consolas, monospace; font-weight: 600; font-size: 14px;
-  }
-  .gauge-linear .gauge-label .name { color: var(--text-muted); }
-  .gauge-linear .gauge-track {
-    position: relative; height: 20px; background: var(--bg-track); border-radius: 4px; overflow: hidden;
-  }
-  .gauge-linear .gauge-band {
-    position: absolute; top: 0; height: 100%; opacity: 0.25;
-  }
-  .gauge-linear .gauge-needle {
-    position: absolute; top: 0; width: 3px; height: 100%; background: var(--needle);
-    border-radius: 2px; transition: left 0.5s ease;
-  }
-  .band-red    { background: var(--band-red); }
-  .band-yellow { background: var(--band-yellow); }
-  .band-green  { background: var(--band-green); }
-
-  /* SVG needle — overrides inline stroke="#fff" for light/dark */
-  #rpm-needle { stroke: var(--needle); }
-
-  /* ── Circular Gauge (RPM) ─────────────────────────── */
-  .gauge-circular {
-    text-align: center; padding: 8px 0;
-  }
-  .gauge-circular svg { max-width: 200px; }
-  .gauge-circular .rpm-value {
-    font-family: 'SF Mono', Consolas, monospace; font-size: 28px; font-weight: 700;
-  }
-  .gauge-circular .rpm-label { font-size: 11px; color: var(--text-dim); text-transform: uppercase; }
-
-  /* ── Number display ───────────────────────────────── */
-  .num-display {
-    display: flex; justify-content: space-between; align-items: baseline;
-    padding: 6px 0; border-bottom: 1px solid var(--border-faint);
-  }
-  .num-display:last-child { border-bottom: none; }
-  .num-display .name { color: var(--text-muted); font-size: 12px; }
-  .num-display .val {
-    font-family: 'SF Mono', Consolas, monospace; font-size: 16px; font-weight: 600;
-  }
-
-  /* ── Oil Warning ──────────────────────────────────── */
-  #oil-warning {
-    background: var(--chip-amber-bg); border: 2px solid var(--color-amber); border-radius: 8px;
-    padding: 16px; text-align: center; display: none;
-  }
-  #oil-warning.show { display: block; }
-  #oil-warning h3 { color: var(--color-amber); font-size: 14px; margin-bottom: 8px; text-transform: none; letter-spacing: 0; }
-  #oil-warning p { color: var(--text); font-size: 13px; margin-bottom: 12px; }
-  #oil-warning button {
-    background: var(--color-amber); color: var(--bg-body); border: none; border-radius: 5px;
-    padding: 8px 20px; font-size: 13px; font-weight: 600; cursor: pointer;
-  }
-
-  /* ── Power source indicator ───────────────────────── */
-  .power-source {
-    text-align: center; padding: 12px; font-size: 14px; font-weight: 600;
-    border-radius: 6px; margin-bottom: 12px;
-  }
-  .power-utility   { background: var(--chip-green-bg); color: var(--color-green); }
-  .power-generator { background: var(--chip-red-bg);   color: var(--color-red); }
-  .power-unknown   { background: var(--chip-neutral-bg); color: var(--text-muted); }
-
-  /* ── Events ───────────────────────────────────────── */
-  #events { font-size: 12px; font-family: 'SF Mono', Consolas, monospace; line-height: 1.8; color: var(--text-muted); }
-  .ev-ts { color: var(--text-dim); margin-right: 8px; }
-  .ev-empty { color: var(--text-dim); font-style: italic; }
-
-  .color-green  { color: var(--color-green); }
-  .color-yellow { color: var(--color-amber); }
-  .color-red    { color: var(--color-red); }
-
-  /* ── View Toggle & Gear ──────────────────────────── */
-  .view-btn {
-    background: var(--chip-neutral-bg); color: var(--text-muted); border: 1px solid var(--border-strong); border-radius: 5px;
-    padding: 5px 14px; font-size: 12px; cursor: pointer; font-family: 'SF Mono', Consolas, monospace;
-  }
-  .view-btn.active { background: var(--chip-green-bg); color: var(--color-green); border-color: var(--border-accent); }
-
-  .gear-btn {
-    background: transparent; border: 1px solid var(--border-strong); color: var(--text-muted);
-    width: 32px; height: 32px; border-radius: 6px; cursor: pointer;
-    font-size: 16px; line-height: 1; display: inline-flex; align-items: center; justify-content: center;
-    transition: color 0.2s, border-color 0.2s;
-  }
-  .gear-btn:hover { color: var(--text); border-color: var(--text-dim); }
-
-  /* ── Per-gauge strip chart canvas ─────────────────── */
-  .gauge-chart {
-    margin-top: 10px; height: 120px; display: none; position: relative;
-  }
-  .gauge-chart.show { display: block; }
-
-  /* ── Settings modal ──────────────────────────────── */
-  #settings-overlay {
-    position: fixed; inset: 0; background: var(--modal-backdrop);
-    display: none; align-items: center; justify-content: center; z-index: 100;
-  }
-  #settings-overlay.show { display: flex; }
-  .settings-modal {
-    background: var(--bg-panel); border: 1px solid var(--border-strong); border-radius: 10px;
-    padding: 24px; min-width: 520px; max-width: 92vw; max-height: 88vh;
-    display: flex; flex-direction: column;
-  }
-  .settings-modal h2 {
-    font-size: 16px; margin-bottom: 14px; font-weight: 600;
-    border-bottom: 1px solid var(--border); padding-bottom: 10px;
-  }
-  .settings-tabs {
-    display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 14px;
-  }
-  .settings-tabs .tab {
-    background: transparent; border: none; color: var(--text-muted); padding: 8px 14px;
-    font-size: 13px; cursor: pointer; border-bottom: 2px solid transparent;
-    font-family: inherit;
-  }
-  .settings-tabs .tab:hover { color: var(--text); }
-  .settings-tabs .tab.active {
-    color: var(--color-green); border-bottom-color: var(--color-green);
-  }
-  .settings-body { overflow-y: auto; flex: 1; padding-right: 4px; }
-  .tab-panel { display: none; }
-  .tab-panel.active { display: block; }
-
-  .setting-row {
-    display: flex; justify-content: space-between; align-items: center;
-    padding: 10px 0; border-bottom: 1px solid var(--border-faint); gap: 16px;
-  }
-  .setting-row:last-of-type { border-bottom: none; }
-  .setting-row label { color: var(--text); font-size: 13px; flex: 1; }
-  .setting-row .hint { color: var(--text-dim); font-size: 11px; display: block; margin-top: 2px; }
-  .setting-row input[type="number"],
-  .setting-row input[type="text"],
-  .setting-row select {
-    background: var(--bg-input); color: var(--text); border: 1px solid var(--border-strong); border-radius: 4px;
-    padding: 6px 10px; font-family: 'SF Mono', Consolas, monospace; font-size: 13px;
-    width: 160px; text-align: right;
-  }
-  .setting-row input[type="checkbox"] { width: 18px; height: 18px; cursor: pointer; }
-
-  /* Theme-pick segmented control */
-  .theme-picker { display: inline-flex; gap: 0; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden; }
-  .theme-picker label {
-    padding: 6px 14px; font-size: 12px; cursor: pointer; color: var(--text-muted);
-    border-right: 1px solid var(--border-strong); transition: background 0.15s;
-    flex: unset;
-  }
-  .theme-picker label:last-of-type { border-right: none; }
-  .theme-picker input[type="radio"] { display: none; }
-  .theme-picker input[type="radio"]:checked + label {
-    background: var(--chip-green-bg); color: var(--color-green);
-  }
-
-  /* Gauge thresholds table */
-  .gauge-table {
-    width: 100%; border-collapse: collapse; font-size: 12px;
-    font-family: 'SF Mono', Consolas, monospace;
-  }
-  .gauge-table th {
-    text-align: center; padding: 8px 6px; color: var(--text-muted); font-weight: 600;
-    text-transform: uppercase; letter-spacing: .6px; border-bottom: 1px solid var(--border);
-    font-size: 10px;
-  }
-  .gauge-table th.gauge-name-col { text-align: left; }
-  .gauge-table td { padding: 6px; border-bottom: 1px solid var(--border-faint); }
-  .gauge-table tr:last-child td { border-bottom: none; }
-  .gauge-table .g-name { color: var(--text); white-space: nowrap; }
-  .gauge-table input {
-    background: var(--bg-input); color: var(--text); border: 1.5px solid var(--border-strong); border-radius: 3px;
-    padding: 4px 6px; font-family: inherit; font-size: 11px;
-    width: 62px; text-align: right;
-  }
-  .gauge-table .red-col input    { border-color: var(--band-red); }
-  .gauge-table .yellow-col input { border-color: var(--band-yellow); }
-  .gauge-table .green-col input  { border-color: var(--band-green); }
-  .gauge-hint {
-    color: var(--text-dim); font-size: 11px; margin-top: 8px; font-style: italic;
-  }
-
-  /* Per-field matrix: visibility + stale threshold, per mode */
-  .fields-table {
-    width: 100%; border-collapse: collapse; font-size: 11px;
-    font-family: 'SF Mono', Consolas, monospace;
-  }
-  .fields-table th {
-    padding: 6px 4px; color: var(--text-muted); font-weight: 600;
-    text-transform: uppercase; letter-spacing: .5px; font-size: 9px;
-    border-bottom: 1px solid var(--border); text-align: center;
-  }
-  .fields-table th.gauge-name-col { text-align: left; padding-left: 8px; }
-  .fields-table tbody td { padding: 4px; border-bottom: 1px solid var(--border-faint); text-align: center; }
-  .fields-table tbody tr:last-child td { border-bottom: none; }
-  .fields-table td.g-name { text-align: left; color: var(--text); white-space: nowrap; padding-left: 8px; }
-  .fields-table input[type="number"] {
-    background: var(--bg-input); color: var(--text); border: 1px solid var(--border-strong);
-    border-radius: 3px; padding: 3px 4px; font-family: inherit; font-size: 11px;
-    width: 62px; text-align: right;
-  }
-  .fields-table input[type="number"]:placeholder-shown { border-style: dashed; opacity: 0.6; }
-  .fields-toolbar { display: flex; justify-content: flex-end; margin-bottom: 8px; }
-  .fields-toolbar button {
-    padding: 5px 12px; font-size: 12px; border-radius: 5px; cursor: pointer;
-    border: 1px solid var(--border-strong); background: var(--chip-neutral-bg); color: var(--text);
-    font-family: 'SF Mono', Consolas, monospace;
-  }
-  .fields-table input[type="checkbox"] { width: 14px; height: 14px; cursor: pointer; vertical-align: middle; }
-  .fields-table th.mode-standby,  .fields-table td.mode-standby  { background: color-mix(in srgb, var(--chip-neutral-bg) 40%, transparent); }
-  .fields-table th.mode-exercise, .fields-table td.mode-exercise { background: color-mix(in srgb, var(--chip-yellow-bg)  40%, transparent); }
-  .fields-table th.mode-running,  .fields-table td.mode-running  { background: color-mix(in srgb, var(--chip-red-bg)     40%, transparent); }
-  .settings-footer {
-    margin-top: 18px; display: flex; justify-content: flex-end; gap: 10px;
-    padding-top: 14px; border-top: 1px solid var(--border);
-  }
-  .settings-footer button {
-    padding: 7px 18px; font-size: 13px; border-radius: 5px; cursor: pointer;
-    border: 1px solid var(--border-strong); background: var(--chip-neutral-bg); color: var(--text);
-    font-family: 'SF Mono', Consolas, monospace;
-  }
-  .settings-footer button.primary {
-    background: var(--chip-green-bg); color: var(--color-green); border-color: var(--border-accent);
-  }
-
-  /* ── Network Diagnostics View ────────────────────── */
-  #view-dashboard { display: none; }
-  .dash-grid {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-    gap: 16px; padding: 20px 24px;
-  }
-  .dash-card {
-    background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px;
-    padding: 16px; display: flex; flex-direction: column;
-  }
-  .dash-card h3 {
-    font-size: 11px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.8px;
-    margin-bottom: 12px; font-weight: 600;
-  }
-  .dash-card.full { grid-column: 1 / -1; }
-  .dash-card.half { grid-column: span 1; }
-  .chart-wrap { position: relative; height: 100%; min-height: 180px; flex: 1; }
-  .dash-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  .dash-table th {
-    text-align: left; padding: 6px 8px; color: var(--text-dim); font-weight: 600;
-    text-transform: uppercase; letter-spacing: .6px; border-bottom: 1px solid var(--border);
-  }
-  .dash-table td { padding: 7px 8px; border-bottom: 1px solid var(--border-faint); }
-  .dash-table tr:last-child td { border-bottom: none; }
-  .side-eth0 { color: var(--color-blue); }
-  .side-eth1 { color: var(--color-gold-bright); }
-  .val-warn { color: var(--color-red); font-weight: 600; }
-  .val-ok { color: var(--color-green); }
-  #pi-strip {
-    font-size: 12px; font-family: 'SF Mono', Consolas, monospace;
-    color: var(--text-dim); padding: 4px 24px;
-  }
-  #pi-strip .val { color: var(--text-soft); }
-  #pi-strip .warn { color: var(--color-amber); font-weight: 600; }
-  #pi-strip .crit { color: var(--color-red-bright); font-weight: 600; }
-
-  /* ── No-data overlay ─────────────────────────────── */
-  /* Any container tagged .nd-wrap gets a red-X + "No Data" badge
-     rendered over it when .no-data is also set. Content underneath
-     is dimmed so the overlay reads clearly. */
-  .nd-wrap { position: relative; }
-  .nd-wrap.no-data > *:not(.nd-overlay) { opacity: 0.22; }
-  .nd-overlay {
-    position: absolute; inset: 0;
-    display: none; align-items: center; justify-content: center;
-    pointer-events: none; z-index: 2; overflow: hidden;
-  }
-  .nd-wrap.no-data > .nd-overlay { display: flex; }
-  .nd-overlay svg {
-    position: absolute; inset: 0; width: 100%; height: 100%;
-  }
-  .nd-overlay svg line {
-    stroke: var(--color-red);
-    stroke-width: 2;
-    vector-effect: non-scaling-stroke;
-    opacity: 0.85;
-  }
-  .nd-overlay .nd-label {
-    background: var(--bg-panel); color: var(--color-red);
-    border: 1.5px solid var(--color-red); border-radius: 4px;
-    padding: 2px 10px; font-size: 10px; font-weight: 700;
-    letter-spacing: 0.8px; text-transform: uppercase;
-    font-family: 'SF Mono', Consolas, monospace;
-    position: relative; z-index: 3;
-  }
+/* ── System ── */
+.tools { display: flex; gap: 10px; flex-wrap: wrap; }
+form.settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 14px 18px; }
+form.settings label { display: grid; gap: 5px; font-size: 13px; font-weight: 600; color: var(--muted); }
+form.settings input { padding: 8px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); font-weight: 500; }
+form.settings .actions { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; }
+.toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--surface); padding: 10px 16px; border-radius: 10px; font-weight: 600; font-size: 14px; z-index: 20; box-shadow: var(--shadow); max-width: calc(100% - 32px); }
+footer { color: var(--faint); font-size: 12px; text-align: center; padding-bottom: 24px; font-family: var(--mono); }
 </style>
 </head>
 <body>
 
-<header>
-  <div class="header-left">
-    <h1>Kohler Generator Monitor<span class="ident" id="ident-tag"></span></h1>
-    <div class="gen-state-inline">
-      <span class="label">Generator State:</span>
-      <span id="gen-state-pill" class="mode-waiting">—</span>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6h5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-cog" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/></symbol>
+  <symbol id="i-engine" viewBox="0 0 24 24"><path d="M7 9V6.5h6V9"/><path d="M4 12.5h2.5V9H16l2.5 2.5H21v5h-2.5L17 18.5H9L6.5 16H4z"/><path d="M2 11v5"/></symbol>
+  <symbol id="i-pylon" viewBox="0 0 24 24"><path d="M9 21 11 4h2l2 17"/><path d="M5 9h14M7 13h10M10 4h4"/><path d="m9.6 17 4.4-4M14.4 17 10 13"/></symbol>
+  <symbol id="i-battery" viewBox="0 0 24 24"><rect x="3" y="8" width="16" height="9" rx="2"/><path d="M21 11v3M7 12.5h3M8.5 11v3M13 12.5h3"/></symbol>
+  <symbol id="i-therm" viewBox="0 0 24 24"><path d="M10 14.5V5a2 2 0 0 1 4 0v9.5a4 4 0 1 1-4 0z"/><path d="M12 9v6.5"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 0 0-5.3 5L3.5 17.2v3.3h3.3l5.7-5.7a4 4 0 0 0 5-5.3L15 12l-3-3z"/></symbol>
+  <symbol id="i-cal" viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h14l-3.5-3.5M20 16H6l3.5 3.5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
+  <symbol id="i-run" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M10 8.5v7l5.5-3.5z"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4M6 5h11l-2 3.5 2 3.5H6"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M5 7h7M16 7h3M5 17h3M12 17h7"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 2.8 19.5h18.4z"/><path d="M12 10v4.5M12 17.2v.3"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.8v.3"/></symbol>
+  <symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 4v11M7.5 11 12 15.5 16.5 11M5 20h14"/></symbol>
+  <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17a8.500 8.500 0 0 0 0-17z" fill="currentColor"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.200 1.900 7 5.500"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.500 17a8.500 8.500 0 1 1 15 0"/><path d="m12 13 4-5"/></symbol>
+  <symbol id="i-hash" viewBox="0 0 24 24"><path d="M9 4 7 20M17 4l-2 16M4.500 9h16M3.500 15h16"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1"/><path d="M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1"/></symbol>
+</defs></svg>
+
+<header class="bar">
+  <div class="wrap">
+    <div class="bar-top">
+      <div class="brand">
+        <div class="brand-mark"><svg class="ico"><use href="#i-engine"/></svg></div>
+        <div style="min-width:0"><h1 id="gen-name">Generator</h1><small id="gen-id">&nbsp;</small></div>
+      </div>
+      <div class="chips">
+        <span class="chip" id="chip-state"><svg class="ico"><use href="#i-engine"/></svg><span>—</span></span>
+        <span class="chip" id="chip-source"><svg class="ico"><use href="#i-bolt"/></svg><span>—</span></span>
+        <span class="link" id="link"><i class="dot"></i><span>Connecting…</span></span>
+      </div>
+      <button class="iconbtn" id="theme" title="Switch light or dark theme" aria-label="Switch theme"><svg class="ico"><use href="#i-theme"/></svg></button>
+      {% if login_enabled %}<a class="iconbtn" href="/account" data-live-link title="Account and sign out" aria-label="Account"><svg class="ico"><use href="#i-user"/></svg></a>{% endif %}
     </div>
-  </div>
-  <div class="header-right">
-    <button class="view-btn active" id="btn-status" onclick="showView('status')">Status</button>
-    <button class="view-btn" id="btn-dashboard" onclick="showView('dashboard')">Network Diagnostics</button>
-    <button class="gear-btn" id="btn-settings" onclick="openSettings()" title="Settings">⚙</button>
-    {% if login_enabled %}<a class="gear-btn" href="/account" title="Account and sign out" style="text-decoration:none; width:auto; padding:0 10px; font-size:12px">Account</a>{% endif %}
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button class="tab" role="tab" data-tab="overview"><svg class="ico"><use href="#i-home"/></svg>Overview</button>
+      <button class="tab" role="tab" data-tab="live"><svg class="ico"><use href="#i-pulse"/></svg>Live</button>
+      <button class="tab" role="tab" data-tab="history"><svg class="ico"><use href="#i-clock"/></svg>History</button>
+      <button class="tab" role="tab" data-tab="system"><svg class="ico"><use href="#i-cog"/></svg>System</button>
+    </nav>
   </div>
 </header>
 
-<div id="conn-strip">
-  <div>
-    Proxy: <span id="proxy-mode">—</span>
-    &nbsp;&middot;&nbsp; Cloud: <span id="cloud-status">—</span>
-    &nbsp;&middot;&nbsp; RDC: <span id="rdc-status">—</span>
-    &nbsp;&middot;&nbsp; Internet: <span id="inet-status">—</span>
-    &nbsp;&middot;&nbsp; Updated: <span id="last-update" class="on">—</span>
-  </div>
-  <div class="version">rdc-proxy v<span id="version">—</span> &nbsp;&middot;&nbsp; dashboard v{{ dashboard_version }}</div>
-</div>
+<div class="wrap">
+<main>
+  <div class="banner" id="sample-banner" hidden>Preview with recorded data from your generator. Links to downloads and sign-in work on the live dashboard only.</div>
 
-<div id="proxy-explain">Starting…</div>
-
-<div id="view-status">
-
-<div class="dashboard">
-
-  <!-- Power Source -->
-  <div class="card" id="power-card">
-    <div id="power-source" class="power-source power-unknown">Power source unknown — waiting for data</div>
-    <div id="gen-timer" style="display:none;">
-      <div class="num-display">
-        <span class="name">Generator started</span>
-        <span class="val" id="gen-started">—</span>
+  <!-- ═════ Overview ═════ -->
+  <section id="tab-overview" class="grid" hidden>
+    <div class="card hero">
+      <div>
+        <div class="sec-h"><svg class="ico"><use href="#i-engine"/></svg>Generator</div>
+        <div class="state-word idle" id="ov-state">—</div>
+        <p id="ov-state-why">Waiting for data from the controller.</p>
+        <div class="src" id="ov-source">&nbsp;</div>
+        <p id="ov-source-why" style="margin-top:4px"></p>
       </div>
-      <div class="num-display">
-        <span class="name">Duration</span>
-        <span class="val" id="gen-duration">—</span>
-      </div>
-    </div>
-  </div>
-
-  <!-- Utility / Generator Voltage -->
-  <div class="card" id="voltage-card">
-    <h3>Voltage</h3>
-    <div id="gauge-util-v" class="gauge-linear nd-wrap"></div>
-    <div id="gauge-gen-v" class="gauge-linear nd-wrap"></div>
-    <div class="gauge-chart" id="chart-util-v"><canvas></canvas></div>
-  </div>
-
-  <!-- Frequency -->
-  <div class="card" id="freq-card">
-    <h3>Frequency</h3>
-    <div id="num-util-hz" class="num-display nd-wrap">
-      <span class="name">Utility</span>
-      <span class="val" id="util-hz-val">—</span>
-    </div>
-    <div id="num-gen-hz" class="num-display nd-wrap">
-      <span class="name">Generator</span>
-      <span class="val" id="gen-hz-val">—</span>
-    </div>
-    <div class="gauge-chart" id="chart-util-hz"><canvas></canvas></div>
-  </div>
-
-  <!-- Battery -->
-  <div class="card">
-    <h3>Battery</h3>
-    <div id="gauge-batt" class="gauge-linear nd-wrap"></div>
-    <div class="gauge-chart" id="chart-batt"><canvas></canvas></div>
-  </div>
-
-  <!-- Temperatures -->
-  <div class="card">
-    <h3>Temperatures</h3>
-    <div id="gauge-ctrl-temp" class="gauge-linear nd-wrap"></div>
-    <div class="gauge-chart" id="chart-ctrl-temp"><canvas></canvas></div>
-    <div id="gauge-oil-temp" class="gauge-linear nd-wrap"></div>
-    <div class="gauge-chart" id="chart-oil-temp"><canvas></canvas></div>
-  </div>
-
-  <!-- RPM (visibility controlled by the snapshot's visibility flags) -->
-  <div class="card" id="rpm-card">
-    <h3>Engine Speed</h3>
-    <div class="gauge-circular nd-wrap" id="rpm-gauge-wrap">
-      <svg viewBox="0 0 200 120" id="rpm-svg">
-        <path id="rpm-band-red-lo" d="" fill="none" stroke="#e05252" stroke-width="14" opacity="0.25"/>
-        <path id="rpm-band-yellow-lo" d="" fill="none" stroke="#e3a34c" stroke-width="14" opacity="0.25"/>
-        <path id="rpm-band-green" d="" fill="none" stroke="#3ddc84" stroke-width="14" opacity="0.25"/>
-        <path id="rpm-band-yellow-hi" d="" fill="none" stroke="#e3a34c" stroke-width="14" opacity="0.25"/>
-        <path id="rpm-band-red-hi" d="" fill="none" stroke="#e05252" stroke-width="14" opacity="0.25"/>
-        <line id="rpm-needle" x1="100" y1="105" x2="100" y2="20" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+      <svg class="flow" viewBox="0 0 600 236" role="img" aria-labelledby="flow-t"><title id="flow-t">Power flow between utility, generator and home</title>
+        <path class="wire" id="w-util" d="M92 70 H210 Q250 70 262 100"/>
+        <path class="wire gen" id="w-gen" d="M92 170 H210 Q250 170 262 138"/>
+        <path class="wire" id="w-home" d="M338 118 H500"/>
+        <rect class="node" id="n-util" x="22" y="34" width="72" height="72" rx="18"/>
+        <g class="glyph" id="g-util" transform="translate(40 52) scale(1.5)"><path d="M9 21 11 4h2l2 17"/><path d="M5 9h14M7 13h10M10 4h4"/><path d="m9.600 17 4.400-4M14.400 17 10 13"/></g>
+        <rect class="node gen" id="n-gen" x="22" y="134" width="72" height="72" rx="18"/>
+        <g class="glyph gen" id="g-gen" transform="translate(40 152) scale(1.5)"><path d="M7 9V6.500h6V9"/><path d="M4 12.500h2.500V9H16l2.500 2.500H21v5h-2.500L17 18.500H9L6.500 16H4z"/><path d="M2 11v5"/></g>
+        <rect class="node" id="n-home" x="506" y="82" width="72" height="72" rx="18"/>
+        <g class="glyph" id="g-home" transform="translate(524 100) scale(1.5)"><path d="M3 11.500 12 4l9 7.500"/><path d="M5.500 10v9.500h13V10"/><path d="M10 19.500v-5h4v5"/></g>
+        <circle class="switch" cx="300" cy="118" r="40"/>
+        <circle cx="270" cy="100" r="4.500" fill="var(--faint)"/><circle cx="270" cy="136" r="4.500" fill="var(--faint)"/><circle cx="330" cy="118" r="4.500" fill="var(--faint)"/>
+        <line class="blade" id="blade" x1="330" y1="118" x2="270" y2="118"/>
+        <text x="58" y="24">Utility</text><text class="val" id="t-util" x="150" y="58">—</text>
+        <text x="58" y="226">Generator</text><text class="val" id="t-gen" x="150" y="194">—</text>
+        <text x="542" y="72">Home</text>
+        <text x="300" y="184">Transfer switch</text><text class="val" id="t-sw" x="300" y="202">—</text>
       </svg>
-      <div class="rpm-value" id="rpm-value">0</div>
-      <div class="rpm-label">RPM</div>
     </div>
-    <div class="gauge-chart" id="chart-rpm"><canvas></canvas></div>
-  </div>
 
-  <!-- Hours -->
-  <div class="card">
-    <h3>Hours</h3>
-    <div class="num-display nd-wrap" id="row-total-op-hours">
-      <span class="name">Total Operation</span>
-      <span class="val" id="total-op-hours">—</span>
+    <div class="alerts" id="alerts" hidden></div>
+
+    <div class="grid g4" id="ov-tiles"></div>
+
+    <div class="grid g2">
+      <div class="card"><h2><svg class="ico"><use href="#i-run"/></svg>Last run</h2><div id="ov-lastrun"><p class="note">No runs recorded yet.</p></div></div>
+      <div class="card"><h2><svg class="ico"><use href="#i-cal"/></svg>Coming up</h2><div class="rows" id="ov-upcoming"></div></div>
     </div>
-    <div class="num-display nd-wrap" id="row-total-rt-hours">
-      <span class="name">Total Runtime</span>
-      <span class="val" id="total-rt-hours">—</span>
+
+    <div class="card"><h2><svg class="ico"><use href="#i-clock"/></svg>Recent events<a class="more" href="#history">All history</a></h2><div id="ov-events"><p class="note">No events recorded yet.</p></div></div>
+  </section>
+
+  <!-- ═════ Live ═════ -->
+  <section id="tab-live" class="grid" hidden>
+    <div class="card"><h2><svg class="ico"><use href="#i-gauge"/></svg>At a glance</h2><div class="gauges" id="gauges"></div></div>
+    <div class="grid g2">
+      <div class="card"><h2><svg class="ico"><use href="#i-engine"/></svg>Engine</h2><div class="rows" id="lv-engine"></div></div>
+      <div class="card"><h2><svg class="ico"><use href="#i-bolt"/></svg>Generator output</h2><div class="rows" id="lv-output"></div></div>
+      <div class="card"><h2><svg class="ico"><use href="#i-swap"/></svg>Utility and transfer switch</h2><div class="rows" id="lv-utility"></div>
+        <div class="sec-h" style="margin:16px 0 10px">Load-shed circuits</div><div class="shed" id="lv-shed"></div></div>
+      <div class="card"><h2><svg class="ico"><use href="#i-battery"/></svg>Controller</h2><div class="rows" id="lv-controller"></div></div>
     </div>
-    <div class="num-display nd-wrap" id="row-maint-hours">
-      <span class="name">Since Maintenance</span>
-      <span class="val" id="maint-hours">—</span>
+    <div class="card"><h2><svg class="ico"><use href="#i-pulse"/></svg>Trends
+      <span class="seg" role="group" aria-label="Time window"><button data-win="900">15 min</button><button data-win="3600" aria-pressed="true">1 hour</button><button data-win="21600">6 hours</button></span></h2>
+      <div class="trends" id="trends"></div>
+      <p class="note" style="margin-top:12px">The controller reports a reading only when it changes, so a flat stretch means it held steady.</p></div>
+  </section>
+
+  <!-- ═════ History ═════ -->
+  <section id="tab-history" class="grid" hidden>
+    <div class="card"><h2><svg class="ico"><use href="#i-run"/></svg>Engine runs</h2>
+      <div class="tblwrap"><table><thead><tr><th>Type</th><th>Started</th><th>Duration</th><th>To generator</th><th>Back to utility</th></tr></thead><tbody id="runs"></tbody></table></div>
+      <div class="empty-state" id="runs-empty" hidden>No runs recorded yet. They appear here after the controller sends its history or the engine next starts.</div></div>
+    <div class="card"><h2><svg class="ico"><use href="#i-clock"/></svg>Events<a class="more btn" href="/events.csv" data-live-link><svg class="ico"><use href="#i-dl"/></svg>Download CSV</a></h2>
+      <div class="filters" id="filters">
+        <button class="fchip" data-kind="" aria-pressed="true">All</button><button class="fchip" data-kind="run">Starts and stops</button>
+        <button class="fchip" data-kind="transfer">Transfers</button><button class="fchip" data-kind="exercise">Exercises</button>
+        <button class="fchip" data-kind="threshold">Thresholds</button><button class="fchip" data-kind="settings">Settings</button>
+        <input class="search" id="ev-q" type="search" placeholder="Search events" aria-label="Search events">
+      </div>
+      <div id="events"></div>
+      <div class="empty-state" id="events-empty" hidden>No matching events.</div>
+      <div class="center"><button class="btn" id="ev-more" hidden>Show more</button></div></div>
+  </section>
+
+  <!-- ═════ System ═════ -->
+  <section id="tab-system" class="grid" hidden>
+    <div class="grid g2">
+      <div class="card"><h2><svg class="ico"><use href="#i-link"/></svg>Connection</h2><div class="rows" id="sy-conn"></div></div>
+      <div class="card"><h2><svg class="ico"><use href="#i-hash"/></svg>Identity</h2><div class="rows" id="sy-id"></div></div>
+      <div class="card"><h2><svg class="ico"><use href="#i-cal"/></svg>Exercise schedule</h2><div class="rows" id="sy-ex"></div></div>
+      <div class="card"><h2><svg class="ico"><use href="#i-wrench"/></svg>Maintenance</h2><div class="rows" id="sy-mt"></div></div>
     </div>
-  </div>
-
-  <!-- Oil Warning -->
-  <div class="card full" id="oil-warning">
-    <h3>Oil Check Required</h3>
-    <p>The generator has run <span id="oil-runtime">0</span> hours since the last oil check. Check the oil level and condition.</p>
-    <button onclick="resetOilCheck()">Oil Checked — Reset Counter</button>
-  </div>
-
-  <!-- Events -->
-  <div class="card">
-    <h3>Events</h3>
-    <div id="events"><span class="ev-empty">No events recorded yet.</span></div>
-  </div>
-
+    <div class="card"><h2><svg class="ico"><use href="#i-dl"/></svg>Data and tools</h2>
+      <div class="tools">
+        <a class="btn" href="/events.csv" data-live-link><svg class="ico"><use href="#i-dl"/></svg>Event history</a>
+        <a class="btn" href="/param-log.csv" data-live-link><svg class="ico"><use href="#i-dl"/></svg>Parameter change log</a>
+        <a class="btn" href="/unmapped" data-live-link><svg class="ico"><use href="#i-hash"/></svg><span id="sy-unmapped">Unmapped parameters</span></a>
+      </div>
+      <p class="note" id="sy-host" style="margin-top:14px"></p></div>
+    <div class="card"><h2><svg class="ico"><use href="#i-sliders"/></svg>Proxy settings</h2>
+      <form class="settings" id="settings">
+        <label>Seconds of stable internet before relaying to the cloud<input id="s-stable" name="internet_stable_before_proxy_s" type="number" min="0" inputmode="numeric"></label>
+        <label>Seconds between internet checks<input id="s-interval" name="internet_check_interval_s" type="number" min="5" inputmode="numeric"></label>
+        <label>Seconds of silence before the link counts as down<input id="s-silence" name="power_source_max_age_s" type="number" min="10" inputmode="numeric"></label>
+        <label>Engine hours between oil-check reminders<input id="s-oil" name="oil_check_runtime_hours" type="number" min="1" inputmode="numeric"></label>
+        <label>Cloud server name<input id="s-cloud" name="cloud_dns" type="text" autocomplete="off"></label>
+        <label>Generator controller address<input id="s-rdc" name="rdc_ip" type="text" autocomplete="off"></label>
+        <div class="actions"><button class="btn primary" type="submit">Save settings</button><span class="note" id="s-msg"></span></div>
+      </form></div>
+  </section>
+</main>
+<footer id="foot">rdc-proxy {{ dashboard_version }}</footer>
 </div>
-</div><!-- /view-status -->
+<div class="toast" id="toast" hidden role="status"></div>
 
-<!-- ══════════════════════════════════════════════════════════════════════════ -->
-<!-- Network Diagnostics View -->
-<!-- ══════════════════════════════════════════════════════════════════════════ -->
-<div id="view-dashboard">
-  <div id="pi-strip">
-    cpu <span class="val" id="d-pi-temp">—</span>
-    &middot; load <span class="val" id="d-pi-load">—</span>
-    &middot; disk <span class="val" id="d-pi-disk">—</span>
-  </div>
-  <div style="padding:8px 24px 0;">
-    <button class="view-btn active" id="btn-rdc-only" onclick="toggleRdcOnly()">RDC to PiBox Only</button>
-  </div>
-  <div class="dash-grid">
-
-    <div class="dash-card"><h3>Packets / sec</h3><div class="chart-wrap"><canvas id="chart-pps"></canvas></div></div>
-    <div class="dash-card"><h3>Throughput (bytes/sec)</h3><div class="chart-wrap"><canvas id="chart-bps"></canvas></div></div>
-    <div class="dash-card"><h3>Avg Packet Size</h3><div class="chart-wrap"><canvas id="chart-pkt"></canvas></div></div>
-    <div class="dash-card"><h3>Errors</h3><div class="chart-wrap"><canvas id="chart-err"></canvas></div></div>
-
-    <div class="dash-card" id="d-errors-card">
-      <h3>Error Counters</h3>
-      <table class="dash-table" style="font-size:11px;">
-        <thead><tr><th>Source</th><th style="text-align:right">RX Err</th><th style="text-align:right">TX Err</th><th style="text-align:right">RX Drop</th><th style="text-align:right">CRC/FCS</th></tr></thead>
-        <tbody>
-          <tr><td class="side-eth1">eth1 (RDC)</td><td style="text-align:right" id="d-e1-rx-err">—</td><td style="text-align:right" id="d-e1-tx-err">—</td><td style="text-align:right" id="d-e1-rx-drop">—</td><td style="text-align:right" id="d-e1-crc">—</td></tr>
-          <tr><td class="side-eth0">eth0 (Switch)</td><td style="text-align:right" id="d-e0-rx-err">—</td><td style="text-align:right" id="d-e0-tx-err">—</td><td style="text-align:right" id="d-e0-rx-drop">—</td><td style="text-align:right" id="d-e0-crc">—</td></tr>
-          <tr style="border-top:1px solid var(--border);"><td style="color:var(--color-gold)">Switch Port 9</td><td style="text-align:right" id="d-sw-rx-err">—</td><td style="text-align:right" id="d-sw-tx-err">—</td><td style="text-align:right" id="d-sw-rx-drop">—</td><td style="text-align:right" id="d-sw-fcs">—</td></tr>
-        </tbody>
-      </table>
-      <div id="d-sw-detail" style="font-size:10px;color:var(--text-dim);margin-top:8px;font-family:'SF Mono',Consolas,monospace;"></div>
-    </div>
-
-    <div class="dash-card full" id="d-decoded-card">
-      <h3>Decoded Telemetry</h3>
-      <table class="dash-table" id="d-decoded-table">
-        <thead><tr><th>Name</th><th>Wire ID</th><th style="text-align:right">Value</th><th>Units</th></tr></thead>
-        <tbody id="d-decoded-body"><tr><td colspan="4" style="color:var(--text-dim)">Waiting...</td></tr></tbody>
-      </table>
-    </div>
-
-  </div>
-</div>
-
-<!-- ══════════════════════════════════════════════════════════════════════════ -->
-<!-- Settings Modal -->
-<!-- ══════════════════════════════════════════════════════════════════════════ -->
-<div id="settings-overlay" onclick="if(event.target===this) closeSettings()">
-  <div class="settings-modal">
-    <h2>Settings</h2>
-
-    <div class="settings-tabs">
-      <button class="tab active" data-panel="panel-display" onclick="showPanel(this)">Display</button>
-      <button class="tab" data-panel="panel-proxy" onclick="showPanel(this)">Proxy &amp; Network</button>
-      <button class="tab" data-panel="panel-gauges" onclick="showPanel(this)">Gauge Thresholds</button>
-      <button class="tab" data-panel="panel-fields" onclick="showPanel(this)">Fields</button>
-    </div>
-
-    <div class="settings-body">
-
-      <!-- ── Display ─────────────────────────────────────────── -->
-      <div class="tab-panel active" id="panel-display">
-        <div class="setting-row">
-          <label>
-            Theme
-            <span class="hint">Follow your system preference or force light/dark</span>
-          </label>
-          <div class="theme-picker" id="s-theme-picker">
-            <input type="radio" name="theme" value="light"  id="theme-light"><label for="theme-light">Light</label>
-            <input type="radio" name="theme" value="dark"   id="theme-dark"><label for="theme-dark">Dark</label>
-            <input type="radio" name="theme" value="system" id="theme-system"><label for="theme-system">System</label>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <label>
-            Temperature Units
-            <span class="hint">Fahrenheit or Celsius for all temperature displays</span>
-          </label>
-          <select id="s-temp-unit">
-            <option value="F">Fahrenheit</option>
-            <option value="C">Celsius</option>
-          </select>
-        </div>
-
-        <div class="setting-row">
-          <label>
-            Show Strip Charts on Dashboard
-            <span class="hint">Toggle per-gauge time-series plots</span>
-          </label>
-          <input type="checkbox" id="s-show-charts">
-        </div>
-
-        <div class="setting-row">
-          <label>
-            Chart Time Span (minutes)
-            <span class="hint">How much history each strip chart shows</span>
-          </label>
-          <input type="number" id="s-chart-span" min="1" max="60" step="1">
-        </div>
-      </div>
-
-      <!-- ── Proxy & Network ─────────────────────────────────── -->
-      <div class="tab-panel" id="panel-proxy">
-        <div class="setting-row">
-          <label>
-            Generator IP (RDC)
-            <span class="hint">Static IP of the RDC on your LAN (default 10.0.0.50)</span>
-          </label>
-          <input type="text" id="s-rdc-ip">
-        </div>
-
-        <div class="setting-row">
-          <label>
-            Cloud DNS
-            <span class="hint">Kohler cloud hostname — change for lab/emulator testing (default devices.kohler.com)</span>
-          </label>
-          <input type="text" id="s-cloud-dns">
-        </div>
-
-        <div class="setting-row">
-          <label>
-            Internet Check Interval (seconds)
-            <span class="hint">How often to probe internet reachability (default 30)</span>
-          </label>
-          <input type="number" id="s-check-interval" min="5" max="600" step="5">
-        </div>
-
-        <div class="setting-row">
-          <label>
-            Stability Threshold Before PROXY (seconds)
-            <span class="hint">How long internet must be stable before leaving LOCAL (default 300)</span>
-          </label>
-          <input type="number" id="s-stable-threshold" min="30" max="3600" step="10">
-        </div>
-
-        <div class="setting-row">
-          <label>
-            Oil Check Runtime Interval (hours)
-            <span class="hint">Runtime hours between oil-check reminders (default 24)</span>
-          </label>
-          <input type="number" id="s-oil-hours" min="1" max="500" step="1">
-        </div>
-
-        <div class="setting-row">
-          <label>
-            Stale Data Threshold (seconds)
-            <span class="hint">A telemetry field silent for this long is shown as "No Data" (default 45)</span>
-          </label>
-          <input type="number" id="s-stale-seconds" min="5" max="600" step="5">
-        </div>
-      </div>
-
-      <!-- ── Gauge Thresholds ────────────────────────────────── -->
-      <div class="tab-panel" id="panel-gauges">
-        <table class="gauge-table">
-          <thead>
-            <tr>
-              <th class="gauge-name-col">Gauge</th>
-              <th class="red-col">Min</th>
-              <th class="yellow-col">Yellow Lo</th>
-              <th class="green-col">Green Lo</th>
-              <th class="green-col">Green Hi</th>
-              <th class="yellow-col">Yellow Hi</th>
-              <th class="red-col">Max</th>
-            </tr>
-          </thead>
-          <tbody id="gauge-table-body">
-            <!-- Rows populated dynamically from /api/config -->
-          </tbody>
-        </table>
-        <div class="gauge-hint">
-          Empty Min/Max columns (e.g. frequency) leave the scale unbounded — the gauge
-          renders as value-only. Green band should sit inside Yellow; Yellow inside [Min, Max].
-        </div>
-      </div>
-
-      <!-- ── Fields (per-mode visibility + stale timeouts) ─────── -->
-      <div class="tab-panel" id="panel-fields">
-        <div class="fields-toolbar">
-          <button type="button" onclick="restoreFieldsDefaults()" title="Reset Show + Stale columns to built-in defaults (still requires Save to commit)">Restore Defaults</button>
-        </div>
-        <table class="fields-table">
-          <thead>
-            <tr>
-              <th class="gauge-name-col" rowspan="2">Field</th>
-              <th class="mode-standby"  colspan="2">Standby</th>
-              <th class="mode-exercise" colspan="2">Exercise</th>
-              <th class="mode-running"  colspan="2">Running</th>
-            </tr>
-            <tr>
-              <th class="mode-standby">Show</th>  <th class="mode-standby">Stale (s)</th>
-              <th class="mode-exercise">Show</th> <th class="mode-exercise">Stale (s)</th>
-              <th class="mode-running">Show</th>  <th class="mode-running">Stale (s)</th>
-            </tr>
-          </thead>
-          <tbody id="fields-table-body"></tbody>
-        </table>
-        <div class="gauge-hint">
-          <b>Empty Stale</b> = field not emitted in this mode (engine-gated — pruned from snapshot regardless of freshness).
-          <b>-1</b> = sticky: once received, never goes stale (good for one-time session-header fields like modelCode / serialNumber / loadShed_*).
-          Any positive number = timeout in seconds.
-          <b>Unchecking Show</b> hides the dashboard element even when the underlying data is flowing.
-        </div>
-      </div>
-
-    </div>
-
-    <div class="settings-footer">
-      <button onclick="closeSettings()">Cancel</button>
-      <button class="primary" onclick="saveSettings()">Save</button>
-    </div>
-  </div>
-</div>
-
-<script src="/static/chart.min.js"></script>
 <script>
-const POLL_MS = 2000;
+{% raw %}"use strict";
+const SAMPLE = window.__SAMPLE__ || null;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const ico = n => `<svg class="ico"><use href="#i-${n}"/></svg>`;
+let snap = null, runsCache = [], cfgLoaded = false, win = 3600, evKind = "", evQuery = "", evShown = 0, evTotal = 0;
 
-// ── Client settings (persisted to localStorage) ──────────────────────────────
-const DEFAULTS = { tempUnit: 'F', showCharts: false, chartSpanMin: 5, theme: 'system' };
-let SETTINGS = { ...DEFAULTS, ...(JSON.parse(localStorage.getItem('rdcProxySettings') || '{}')) };
+async function api(path, opts) {
+  if (SAMPLE) return SAMPLE[path.split("?")[0]] ?? {};
+  const r = await fetch(path, opts);
+  if (r.status === 401) { window.location = "/login"; throw new Error("login required"); }
+  return r.json();
+}
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 2600); }
 
-function saveLocalSettings() {
-  localStorage.setItem('rdcProxySettings', JSON.stringify(SETTINGS));
+/* ── Formatting ── */
+const nf = (v, d = 0) => v == null || isNaN(v) ? "—" : Number(v).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+const cToF = c => c == null ? null : c * 9 / 5 + 32;
+function ago(s) {
+  if (s == null) return "";
+  s = Math.max(0, Math.round(s));
+  if (s < 5) return "just now"; if (s < 90) return s + " s ago"; if (s < 5400) return Math.round(s / 60) + " min ago";
+  if (s < 172800) return Math.round(s / 3600) + " h ago"; return Math.round(s / 86400) + " d ago";
+}
+function dur(s) {
+  if (s == null) return "—";
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? `${h} h ${m} min` : m ? `${m} min ${s % 60} s` : `${s} s`;
+}
+/* Controller times are wall-clock values with no zone: show them as written. */
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function wall(d, withTime = true) {
+  if (!d || isNaN(d)) return "—";
+  let h = d.getUTCHours(), ap = h < 12 ? "AM" : "PM"; h = h % 12 || 12;
+  const day = `${MON[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+  return withTime ? `${day}, ${h}:${String(d.getUTCMinutes()).padStart(2, "0")} ${ap}` : day;
+}
+const fromIso = s => s ? new Date(s.replace(" ", "T") + "Z") : null;
+const fromTicks = t => t ? new Date(t / 10000 - 62135596800000) : null;
+function until(d, nowWall) {
+  if (!d || !nowWall) return "";
+  const days = Math.round((d - nowWall) / 86400000);
+  return days < 0 ? `${-days} d overdue` : days === 0 ? "today" : days === 1 ? "tomorrow" : `in ${days} days`;
 }
 
-// ── Theme ────────────────────────────────────────────────────────────────────
-// resolvedTheme() returns 'light' or 'dark' — what the dashboard should
-// actually render as. 'system' delegates to prefers-color-scheme.
-function resolvedTheme() {
-  if (SETTINGS.theme === 'light' || SETTINGS.theme === 'dark') return SETTINGS.theme;
-  return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+const STATE = { standby: ["Standby", "ok"], exercise: ["Exercising", "warn"], running: ["Running", "warn"], off: ["Off", "crit"], unknown: ["Unknown", "idle"] };
+const SOURCE = { utility: ["Utility power", "ok"], generator: ["Generator power", "warn"], unknown: ["Source unknown", "idle"] };
+const EX_MODE = { 0: "Off", 1: "Unloaded, full speed", 2: "Unloaded", 3: "Loaded, full speed" };
+const EX_INT = { 5: "Weekly", 6: "Every two weeks" };
+const ATS = { 1: "Utility", 2: "Generator" };
+const SRC_AVAIL = { 0: "None", 1: "Utility", 2: "Generator", 3: "Utility and generator" };
+const SHED = [["loadShed_HVAC_A", "HVAC A"], ["loadShed_HVAC_B", "HVAC B"], ["loadShed_Load_A", "Load A"], ["loadShed_Load_B", "Load B"], ["loadShed_Load_C", "Load C"], ["loadShed_Load_D", "Load D"]];
+const FIELD_NAME = { atsGeneratorVoltageV: "Generator voltage at the switch", utilityVoltageV: "Utility voltage", generatorVoltageV: "Generator voltage", batteryVoltageV: "Battery voltage", engineFrequencyHz: "Frequency", engineSpeedRpm: "Engine speed" };
+const evLabel = l => String(l || "").replace(/^Threshold: (\w+) (rose|dropped)$/, (m, f, d) => `${FIELD_NAME[f] || f} ${d === "rose" ? "rose past its threshold" : "dropped below its threshold"}`);
+const KIND_ICON = { run: "engine", transfer: "swap", exercise: "flag", settings: "sliders", threshold: "alert", other: "info" };
+
+/* ── Small builders ── */
+function row(k, v, age, mono) {
+  return `<div class="row"><div class="k">${esc(k)}</div><div class="v num${mono ? " mono" : ""}">${v}</div>${age ? `<div class="age">${esc(age)}</div>` : ""}</div>`;
 }
-
-function setThemeAttr() {
-  document.documentElement.setAttribute('data-theme', resolvedTheme());
+function reading(V, A, key, label, fmt, unit) {
+  const v = V[key];
+  if (v == null) return row(label, "—", "not reported yet");
+  return row(label, `${fmt(v)}${unit ? ` <small>${unit}</small>` : ""}`, "reported " + ago(A[key]));
 }
-
-function applyTheme() {
-  setThemeAttr();
-  // Chart.js bakes colors at creation time — rebuild existing charts so
-  // they pick up the new grid/tick colors. Guarded: the rebuild touches
-  // const/let names declared later in this script, so it's only safe
-  // after the script has fully parsed.
-  try { rebuildAllCharts(); } catch (e) { /* charts not initialized yet */ }
-}
-
-// Watch OS theme changes while in 'system' mode. Set up once.
-if (window.matchMedia) {
-  const mq = window.matchMedia('(prefers-color-scheme: light)');
-  const onChange = () => { if (SETTINGS.theme === 'system') applyTheme(); };
-  if (mq.addEventListener) mq.addEventListener('change', onChange);
-  else if (mq.addListener) mq.addListener(onChange);  // Safari <14
-}
-
-// Initial apply: set the `data-theme` attribute only. We can't rebuild
-// charts here because METRICS / gaugeCharts / chartPPS etc. are declared
-// with `const`/`let` further down — touching them now would throw a TDZ
-// ReferenceError and abort the rest of the script.
-setThemeAttr();
-
-// CSS var reader — lets Chart.js configs stay in sync with the active theme.
-function cssVar(name) {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-}
-
-function rebuildAllCharts() {
-  // Per-gauge strip charts
-  Object.keys(gaugeCharts).forEach(id => {
-    try { gaugeCharts[id].destroy(); } catch (e) {}
-    delete gaugeCharts[id];
-  });
-  if (SETTINGS.showCharts) {
-    METRICS.forEach(m => renderGaugeChart(m));
+function tile(icon, label, value, unit, sub, range) {
+  let bar = "";
+  if (range && range.v != null) {
+    const p = x => Math.max(0, Math.min(100, (x - range.min) / (range.max - range.min) * 100));
+    bar = `<div class="range"><i style="left:${p(range.lo)}%;width:${p(range.hi) - p(range.lo)}%"></i><b style="left:${p(range.v)}%"></b></div>`;
   }
-  // Network Diagnostics charts — only rebuild if already initialized
-  if (chartsInitialized) {
-    try { chartPPS.destroy(); chartBPS.destroy(); chartPKT.destroy(); chartERR.destroy(); } catch (e) {}
-    chartsInitialized = false;
-    chartPPS = chartBPS = chartPKT = chartERR = null;
-    if (currentView === 'dashboard') initCharts();
-  }
+  return `<div class="card tile"><div class="lab">${ico(icon)}${esc(label)}</div><div class="big num">${value}${unit ? `<small>${unit}</small>` : ""}</div>${bar}<div class="sub">${sub || "&nbsp;"}</div></div>`;
+}
+function gauge(o) {
+  const a0 = -210, sweep = 240, f = x => Math.max(0, Math.min(1, (x - o.min) / (o.max - o.min)));
+  const pt = (frac, r) => { const a = (a0 + sweep * frac) * Math.PI / 180; return [80 + r * Math.cos(a), 80 + r * Math.sin(a)]; };
+  const arc = (f1, f2, r) => { const [x1, y1] = pt(f1, r), [x2, y2] = pt(f2, r); return `M${x1.toFixed(1)} ${y1.toFixed(1)}A${r} ${r} 0 ${(f2 - f1) * sweep > 180 ? 1 : 0} 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`; };
+  const has = o.value != null && !o.off, rot = sweep * f(has ? o.value : o.min) - 120;
+  const [lx, ly] = pt(0, 74), [rx, ry] = pt(1, 74);
+  return `<div class="gauge${has ? "" : " off"}"><svg viewBox="0 0 160 132" role="img" aria-label="${esc(o.label)} ${has ? o.fmt(o.value) + " " + o.unit : "no reading"}">
+    <path class="trk" d="${arc(0, 1, 62)}"/><path class="band" d="${arc(f(o.lo), f(o.hi), 62)}"/>
+    <line class="needle" x1="80" y1="80" x2="80" y2="30" style="transform:rotate(${rot.toFixed(1)}deg)"/><circle class="hub" cx="80" cy="80" r="5"/>
+    <text class="gv" x="80" y="112">${has ? o.fmt(o.value) : "—"}</text><text class="gu" x="80" y="126">${o.unit}</text>
+    <text class="gt" x="${lx.toFixed(0)}" y="${(ly + 12).toFixed(0)}" text-anchor="start">${o.min}</text><text class="gt" x="${rx.toFixed(0)}" y="${(ry + 12).toFixed(0)}" text-anchor="end">${o.max}</text>
+  </svg><div class="gl">${esc(o.label)}</div><div class="ga">${esc(o.note || "")}</div></div>`;
 }
 
-// ── Settings modal ───────────────────────────────────────────────────────────
-// Server config snapshot, refreshed whenever we open the modal. Used to diff
-// on save so we only POST changed values and preserve fields the UI doesn't
-// expose (e.g. unit/label already in CFG).
-let SERVER_CFG = {};
+/* ── Render: header + overview ── */
+function render() {
+  const d = snap; if (!d) return;
+  const V = d.all_values || {}, A = d.ages || {};
+  const gs = d.generator_state || "unknown", ps = d.power_source || "unknown", running = gs === "exercise" || gs === "running";
+  $("gen-id").textContent = [V.engineModel, V.serialNumber].filter(Boolean).join(" · ") || " ";
+  const cs = $("chip-state"), cp = $("chip-source");
+  cs.className = "chip " + STATE[gs][1]; cs.lastElementChild.textContent = STATE[gs][0]; cs.title = d.generator_state_reason || "";
+  cp.className = "chip " + SOURCE[ps][1]; cp.lastElementChild.textContent = SOURCE[ps][0]; cp.title = d.power_source_reason || "";
+  const live = d.rdc_connected && d.last_rx_age_s != null && d.last_rx_age_s < 120;
+  $("link").innerHTML = `<i class="dot ${live ? "ok" : "crit"}"></i><span>${live ? "Live · data " + ago(d.last_rx_age_s) : d.rdc_connected ? "Connected, no recent data" : "Generator not connected"}</span>`;
 
-// Built-in defaults for the Fields tab, fetched alongside config so the
-// "Restore Defaults" button can re-render the table without another round-trip.
-let FIELDS_DEFAULTS = { stale_thresholds: {}, visibility: {} };
+  const words = { standby: "Standby", exercise: "Exercising", running: "Running", off: "Off", unknown: "Unknown" };
+  $("ov-state").textContent = words[gs]; $("ov-state").className = "state-word " + STATE[gs][1];
+  $("ov-state-why").textContent = sentence(d.generator_state_reason);
+  $("ov-source").textContent = ps === "utility" ? "Home is on utility power" : ps === "generator" ? "Home is on generator power" : "Power source not confirmed";
+  $("ov-source-why").textContent = sentence(d.power_source_reason);
 
-function showPanel(btn) {
-  document.querySelectorAll('.settings-tabs .tab').forEach(t => t.classList.remove('active'));
-  document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-  btn.classList.add('active');
-  document.getElementById(btn.dataset.panel).classList.add('active');
+  /* power-flow diagram */
+  const uOn = ps === "utility", gOn = ps === "generator";
+  $("w-util").classList.toggle("live", uOn); $("w-gen").classList.toggle("live", gOn); $("w-home").classList.toggle("live", uOn || gOn);
+  $("w-home").classList.toggle("gen", gOn);
+  $("n-util").classList.toggle("on", (V.utilityVoltageV || 0) > 100); $("g-util").classList.toggle("on", (V.utilityVoltageV || 0) > 100);
+  $("n-gen").classList.toggle("on", running); $("g-gen").classList.toggle("on", running);
+  $("n-home").classList.toggle("on", uOn || gOn); $("g-home").classList.toggle("on", uOn || gOn); $("n-home").classList.toggle("gen", gOn); $("g-home").classList.toggle("gen", gOn);
+  $("blade").style.transform = uOn ? "rotate(17deg)" : gOn ? "rotate(-17deg)" : "rotate(0deg)";
+  $("t-util").textContent = V.utilityVoltageV != null ? nf(V.utilityVoltageV, 1) + " V" : "—";
+  $("t-gen").textContent = running && V.generatorVoltageV != null ? nf(V.generatorVoltageV, 1) + " V" : gs === "off" ? "off" : gs === "standby" ? "ready" : "—";
+  $("t-sw").textContent = uOn ? "on utility" : gOn ? "on generator" : "position unknown";
+
+  /* alerts */
+  const al = [];
+  if (gs === "off") al.push(["crit", "Generator is off.", "It will not start if utility power fails. Set the controller back to Auto."]);
+  if (!d.rdc_connected) al.push(["crit", "No connection to the generator.", "Readings below are the last ones received."]);
+  else if (!live) al.push(["warn", "The generator has gone quiet.", "Nothing received " + ago(d.last_rx_age_s) + "."]);
+  if (V.batteryVoltageV != null && V.batteryVoltageV < 12.0 && !running) al.push(["warn", "Battery is low.", nf(V.batteryVoltageV, 1) + " V at rest."]);
+  if (V.maintenanceDueInHours != null && V.maintenanceDueInHours <= 10) al.push(["warn", "Maintenance is due.", nf(V.maintenanceDueInHours, 1) + " engine hours remaining."]);
+  if (d.oil_check_warn) al.push(["warn", "Check the oil.", nf(d.oil_runtime_since_check, 1) + " engine hours since the last check.", "oil"]);
+  if (d.proxy_mode === "local") al.push(["info", "Serving the generator locally.", "The Kohler cloud is not being relayed right now, so the Kohler app may show it offline."]);
+  $("alerts").hidden = !al.length;
+  $("alerts").innerHTML = al.map(a => `<div class="alert ${a[0]}">${ico(a[0] === "info" ? "info" : "alert")}<div>${esc(a[1])} <span>${esc(a[2])}</span></div>${a[3] ? `<button class="btn" data-act="oil">Mark checked</button>` : ""}</div>`).join("");
+
+  /* tiles */
+  $("ov-tiles").innerHTML =
+    tile("pylon", "Utility voltage", nf(V.utilityVoltageV, 1), "V", V.utilityVoltageV != null ? "reported " + ago(A.utilityVoltageV) : "not reported yet", { min: 200, max: 280, lo: 228, hi: 252, v: V.utilityVoltageV }) +
+    tile("battery", "Battery", nf(V.batteryVoltageV, 1), "V", V.batteryVoltageV != null ? "reported " + ago(A.batteryVoltageV) : "not reported yet", { min: 10, max: 16, lo: 12, hi: 14.5, v: V.batteryVoltageV }) +
+    tile("engine", "Engine run time", nf(V.totalRuntimeHours, 1), "h", V.engineStartCount != null ? nf(V.engineStartCount) + " starts" : "") +
+    tile("wrench", "Until maintenance", nf(V.maintenanceDueInHours, 1), "h", V.maintHoursSinceLast != null ? nf(V.maintHoursSinceLast, 1) + " h since the last service" : "");
+
+  /* coming up */
+  const nowWall = fromTicks(V.timestamp), nx = fromTicks(V.nextExerciseTime), nm = fromTicks(V.nextMaintenanceTime);
+  const exDesc = [EX_MODE[V.exerciseMode], V.exerciseDurationMin != null ? V.exerciseDurationMin + " min" : null, EX_INT[V.exerciseInterval]].filter(Boolean).join(" · ");
+  $("ov-upcoming").innerHTML =
+    row("Next exercise", nx ? esc(wall(nx)) : "—", [until(nx, nowWall), exDesc].filter(Boolean).join(" · ")) +
+    row("Next maintenance", nm ? esc(wall(nm, false)) : "—", [until(nm, nowWall), V.maintenanceDueInHours != null ? `or after ${nf(V.maintenanceDueInHours, 1)} more engine hours` : ""].filter(Boolean).join(" · "));
+
+  renderLive(d, V, A, running); renderSystem(d, V);
+  if (!$("tab-overview").hidden) $("ov-events").dataset.stale = "1";
+}
+const sentence = s => s ? s.charAt(0).toUpperCase() + s.slice(1) + (/[.)]$/.test(s) ? "" : ".") : "";
+
+/* ── Render: live ── */
+function renderLive(d, V, A, running) {
+  const n1 = v => nf(v, 1), n0 = v => nf(v, 0), F = v => nf(cToF(v), 0);
+  const runNote = k => V[k] == null ? "not reported yet" : running ? "reported " + ago(A[k]) : "engine stopped";
+  $("gauges").innerHTML =
+    gauge({ label: "Utility voltage", min: 200, max: 280, lo: 228, hi: 252, value: V.utilityVoltageV, unit: "V", fmt: n1, note: V.utilityVoltageV != null ? ago(A.utilityVoltageV) : "not reported yet" }) +
+    gauge({ label: "Generator voltage", min: 200, max: 280, lo: 228, hi: 252, value: V.generatorVoltageV, unit: "V", fmt: n1, off: !running, note: runNote("generatorVoltageV") }) +
+    gauge({ label: "Frequency", min: 55, max: 65, lo: 59.5, hi: 60.5, value: V.engineFrequencyHz, unit: "Hz", fmt: n1, off: !running, note: runNote("engineFrequencyHz") }) +
+    gauge({ label: "Engine speed", min: 0, max: 4500, lo: 3540, hi: 3660, value: V.engineSpeedRpm, unit: "RPM", fmt: n0, off: !running, note: runNote("engineSpeedRpm") }) +
+    gauge({ label: "Battery", min: 10, max: 16, lo: 12, hi: 14.5, value: V.batteryVoltageV, unit: "V", fmt: n1, note: V.batteryVoltageV != null ? ago(A.batteryVoltageV) : "not reported yet" });
+
+  const runOnly = (key, label, fmt, unit) => running ? reading(V, A, key, label, fmt, unit) : row(label, "—", V[key] != null ? `last ${fmt(V[key])} ${unit}` : "reported while running");
+  $("lv-engine").innerHTML =
+    row("State", esc(V.gensetState || "—"), V.gensetState ? "reported " + ago(A.gensetState) : "not reported yet") +
+    reading(V, A, "engineSpeedRpm", "Speed", n0, "RPM") + reading(V, A, "engineTargetSpeedRpm", "Target speed", n0, "RPM") +
+    runOnly("engineHeadTempF", "Head temperature", n0, "°F") +
+    reading(V, A, "lubeOilTempC", "Oil temperature", F, "°F") + runOnly("governorPct", "Governor", n1, "%");
+
+  const hasLoad = ["generatorLoadW", "generatorCurrentA", "generatorLoadPercent"].some(k => V[k] != null);
+  $("lv-output").innerHTML =
+    reading(V, A, "generatorVoltageV", "Voltage", n1, "V") + reading(V, A, "engineFrequencyHz", "Frequency", n1, "Hz") +
+    (hasLoad ? reading(V, A, "generatorLoadW", "Load", v => nf(v / 1000, 2), "kW") + reading(V, A, "generatorLoadPercent", "Load, of rating", n0, "%") +
+      reading(V, A, "generatorCurrentA", "Current", n1, "A") + (V.generatorPowerFactor != null ? reading(V, A, "generatorPowerFactor", "Power factor", n0, "%") : "")
+      : row("Load", "—", "reported when the generator carries load")) +
+    (V.gensetPowerRatingKw != null ? row("Rated power", nf(V.gensetPowerRatingKw, 0) + " <small>kW</small>") : "");
+
+  $("lv-utility").innerHTML =
+    reading(V, A, "utilityVoltageV", "Utility voltage", n1, "V") +
+    (V.utilityFrequencyHz != null ? reading(V, A, "utilityFrequencyHz", "Utility frequency", n1, "Hz") : "") +
+    row("Transfer switch", esc(ATS[V.atsPosition] || "—"), V.atsPosition != null ? "reported " + ago(A.atsPosition) : "reported at the next transfer") +
+    row("Sources available", esc(SRC_AVAIL[V.atsSourcesAvailable] ?? "—"), V.atsSourcesAvailable != null ? "reported " + ago(A.atsSourcesAvailable) : "not reported yet") +
+    reading(V, A, "atsGeneratorVoltageV", "Generator voltage at the switch", n1, "V");
+  $("lv-shed").innerHTML = SHED.map(([k, n]) => V[k] == null ? `<span class="chip" title="Not reported yet">${n} · —</span>` : V[k] ? `<span class="chip warn" title="Disconnected to protect the generator">${n} · shed</span>` : `<span class="chip ok">${n} · connected</span>`).join("");
+
+  const clk = fromTicks(V.timestamp);
+  $("lv-controller").innerHTML =
+    reading(V, A, "batteryVoltageV", "Battery", n1, "V") + reading(V, A, "controllerTempC", "Controller temperature", F, "°F") +
+    row("Controller clock", clk ? esc(wall(clk)) : "—", clk ? "reported " + ago(A.timestamp) : "") +
+    reading(V, A, "totalOperationHours", "Powered-on time", n1, "h") +
+    row("Active condition codes", esc(V.activeConditionCodes || "—"), "", true);
 }
 
-function openSettings() {
-  document.getElementById('theme-' + SETTINGS.theme).checked = true;
-  document.getElementById('s-temp-unit').value = SETTINGS.tempUnit;
-  document.getElementById('s-show-charts').checked = !!SETTINGS.showCharts;
-  document.getElementById('s-chart-span').value = SETTINGS.chartSpanMin;
-
-  fetch('/api/config').then(r => r.json()).then(c => {
-    SERVER_CFG = c || {};
-    document.getElementById('s-rdc-ip').value          = c.rdc_ip ?? '';
-    document.getElementById('s-cloud-dns').value       = c.cloud_dns ?? '';
-    document.getElementById('s-check-interval').value  = c.internet_check_interval_s ?? 30;
-    document.getElementById('s-stable-threshold').value = c.internet_stable_before_proxy_s ?? 300;
-    document.getElementById('s-oil-hours').value       = c.oil_check_runtime_hours ?? 24;
-    document.getElementById('s-stale-seconds').value   = c.stale_seconds ?? 45;
-    FIELDS_DEFAULTS = {
-      stale_thresholds: c.default_stale_thresholds || {},
-      visibility: c.default_visibility || {},
-    };
-    renderGaugeTable(c.gauges || {});
-    renderFieldsTable(c.stale_thresholds || {}, c.visibility || {});
-  }).catch(() => {
-    SERVER_CFG = {};
-    FIELDS_DEFAULTS = { stale_thresholds: {}, visibility: {} };
-    renderGaugeTable({});
-    renderFieldsTable({}, {});
-  });
-
-  document.getElementById('settings-overlay').classList.add('show');
+/* ── Render: system ── */
+const NR = "not reported yet · the controller sends this when it changes or reconnects";
+function renderSystem(d, V) {
+  const mode = { proxy: "Relaying to the Kohler cloud", local: "Serving locally (cloud not relayed)", waiting: "Waiting for internet", startup: "Starting" }[d.proxy_mode] || d.proxy_mode || "—";
+  $("sy-conn").innerHTML =
+    row("Proxy", esc(mode)) + row("Generator link", d.rdc_connected ? "Connected" : "Not connected", d.connected_for_s != null ? "for " + dur(Math.round(d.connected_for_s)) : "") +
+    row("Last data received", d.last_rx_age_s != null ? esc(ago(d.last_rx_age_s)) : "—") +
+    row("Kohler cloud", d.cloud_connected ? "Connected" : "Not connected", d.cloud_ip ? d.cloud_ip : "") +
+    row("Internet", d.internet_up ? "Up" : "Down") +
+    (d.restored_fields && d.restored_fields.length ? row("Readings from before the last restart", String(d.restored_fields.length), "kept until the controller reports them again") : "");
+  const t = v => v ? esc(v) : "—";
+  $("sy-id").innerHTML =
+    row("Generator serial number", t(V.serialNumber), "", true) + row("Engine model", t(V.engineModel), "", true) +
+    row("Engine part number", t(V.modelCode), "", true) + row("Engine serial number", t(V.engineSerialNumber), "", true) +
+    row("Alternator part number", t(V.alternatorPartNumber), "", true) +
+    (V.controllerSerialNumber ? row("Controller serial number", t(V.controllerSerialNumber), "", true) : "") +
+    row("Rated power", V.gensetPowerRatingKw != null ? nf(V.gensetPowerRatingKw, 0) + " <small>kW</small>" : "—", V.gensetPowerRatingKw != null ? "" : NR);
+  const nx = fromTicks(V.nextExerciseTime);
+  $("sy-ex").innerHTML =
+    row("Next exercise", nx ? esc(wall(nx)) : "—", nx ? "" : NR) +
+    row("Type", V.exerciseMode != null ? esc(EX_MODE[V.exerciseMode] ?? "Mode " + V.exerciseMode) : "—", V.exerciseMode != null ? "" : NR) +
+    row("Length", V.exerciseDurationMin != null ? V.exerciseDurationMin + " <small>min</small>" : "—", V.exerciseDurationMin != null ? "" : NR) +
+    row("Repeats", V.exerciseInterval != null ? esc(EX_INT[V.exerciseInterval] ?? "Setting " + V.exerciseInterval) : "—", V.exerciseInterval != null ? "" : NR);
+  $("sy-mt").innerHTML =
+    row("Last service", esc(wall(fromTicks(V.lastMaintenanceTime), false))) + row("Next service due", esc(wall(fromTicks(V.nextMaintenanceTime), false))) +
+    row("Engine hours until service", V.maintenanceDueInHours != null ? nf(V.maintenanceDueInHours, 1) + " <small>h</small>" : "—") +
+    row("Engine hours since service", V.maintHoursSinceLast != null ? nf(V.maintHoursSinceLast, 1) + " <small>h</small>" : "—") +
+    row("Engine hours, total", V.totalRuntimeHours != null ? nf(V.totalRuntimeHours, 1) + " <small>h</small>" : "—") +
+    row("Engine starts", V.engineStartCount != null ? nf(V.engineStartCount) : "—");
+  $("sy-unmapped").textContent = `Unmapped parameters (${d.unmapped_count ?? 0})`;
 }
-function closeSettings() { document.getElementById('settings-overlay').classList.remove('show'); }
-
-function renderGaugeTable(gauges) {
-  const body = document.getElementById('gauge-table-body');
-  body.innerHTML = '';
-  // Preferred display order: voltages, frequencies, battery, temps, rpm
-  const order = ['utility_v', 'generator_v', 'utility_hz', 'frequency_hz',
-                 'battery_v', 'controller_temp_f', 'oil_temp_f', 'rpm'];
-  const keys = order.filter(k => k in gauges).concat(
-    Object.keys(gauges).filter(k => !order.includes(k))
-  );
-  for (const gname of keys) {
-    const g = gauges[gname] || {};
-    const label = g.label || gname;
-    const unit = g.unit || '';
-    const green = Array.isArray(g.green) ? g.green : ['', ''];
-    const yellow = Array.isArray(g.yellow) ? g.yellow : ['', ''];
-    const row = document.createElement('tr');
-    row.dataset.gname = gname;
-    row.innerHTML = `
-      <td class="g-name">${label}<br><span style="color:var(--text-dim);font-size:10px">${unit}</span></td>
-      <td class="red-col"><input type="number" step="any" data-field="min" value="${g.min ?? ''}"></td>
-      <td class="yellow-col"><input type="number" step="any" data-field="yellow-lo" value="${yellow[0] ?? ''}"></td>
-      <td class="green-col"><input type="number" step="any" data-field="green-lo" value="${green[0] ?? ''}"></td>
-      <td class="green-col"><input type="number" step="any" data-field="green-hi" value="${green[1] ?? ''}"></td>
-      <td class="yellow-col"><input type="number" step="any" data-field="yellow-hi" value="${yellow[1] ?? ''}"></td>
-      <td class="red-col"><input type="number" step="any" data-field="max" value="${g.max ?? ''}"></td>
-    `;
-    body.appendChild(row);
-  }
-}
-
-// ── Fields tab: per-mode visibility + stale-threshold matrix ────────────────
-const FIELDS_MODES = ['standby', 'exercise', 'running'];
-
-// Only fields with a dashboard element make sense in the matrix — the
-// rest (_2/_3/_B phase duplicates, heartbeat, session-header) have no
-// UI to show or hide. They remain in the server config; power users can
-// tune them via /etc/rdc-proxy/config.json.
-function renderFieldsTable(staleThresholds, visibility) {
-  const body = document.getElementById('fields-table-body');
-  body.innerHTML = '';
-
-  // Matrix rows = fields that have a FIELD_CONTAINERS entry (i.e. a
-  // dashboard element that visibility/threshold actually controls).
-  const candidates = new Set(Object.keys(FIELD_CONTAINERS));
-  const fields = [...candidates].filter(
-    f => staleThresholds[f] !== undefined || FIELDS_MODES.some(m => (visibility[m] || {})[f] !== undefined)
-  );
-  // Fallback: if nothing in config matches yet (first run), show all
-  // UI-backed fields anyway so users aren't stuck with an empty table.
-  if (!fields.length) fields.push(...candidates);
-
-  for (const field of fields.sort()) {
-    const row = document.createElement('tr');
-    row.dataset.field = field;
-    let cells = `<td class="g-name">${field}</td>`;
-    for (const mode of FIELDS_MODES) {
-      const t = (staleThresholds[field] || {})[mode];
-      const hasThreshold = (t !== undefined && t !== null);
-      const visEntry = (visibility[mode] || {})[field];
-      const shown = visEntry !== false;
-      cells += `
-        <td class="mode-${mode}">
-          <input type="checkbox" data-mode="${mode}" data-col="vis" ${shown ? 'checked' : ''}>
-        </td>
-        <td class="mode-${mode}">
-          <input type="number" data-mode="${mode}" data-col="thresh" min="-1" max="86400" step="1"
-                 value="${hasThreshold ? t : ''}" placeholder="—"
-                 title="-1 = sticky (never stale); empty = engine-gated (always pruned)">
-        </td>
-      `;
-    }
-    row.innerHTML = cells;
-    body.appendChild(row);
-  }
-
-  // Convenience: checking Show on a mode that currently has no Stale
-  // value auto-fills 30 (s). "I want to see it" without a threshold is
-  // inconsistent — we default to a reasonable standby-ish value; the
-  // user can edit after. Unchecking does not clear the threshold.
-  body.querySelectorAll('input[data-col="vis"]').forEach(cb => {
-    cb.addEventListener('change', () => {
-      if (!cb.checked) return;
-      const mode = cb.dataset.mode;
-      const threshInput = cb.closest('tr').querySelector(
-        `input[data-mode="${mode}"][data-col="thresh"]`
-      );
-      if (threshInput && threshInput.value.trim() === '') threshInput.value = 30;
-    });
-  });
-}
-
-function restoreFieldsDefaults() {
-  renderFieldsTable(FIELDS_DEFAULTS.stale_thresholds, FIELDS_DEFAULTS.visibility);
-}
-
-// Return { stale_thresholds: {field: {mode: int | null}}, visibility: {mode: {field: bool}} }.
-// Empty threshold input → null, which tells the server to DELETE that (field, mode)
-// entry (effectively engine-gating the field in that mode).
-function collectFieldsTable() {
-  const st = {};
-  const vis = { standby: {}, exercise: {}, running: {} };
-  document.querySelectorAll('#fields-table-body tr').forEach(row => {
-    const field = row.dataset.field;
-    for (const mode of FIELDS_MODES) {
-      const cb = row.querySelector(`[data-mode="${mode}"][data-col="vis"]`);
-      const th = row.querySelector(`[data-mode="${mode}"][data-col="thresh"]`);
-      vis[mode][field] = !!cb.checked;
-      const raw = th.value.trim();
-      (st[field] ||= {})[mode] = (raw === '') ? null : parseInt(raw, 10);
-    }
-  });
-  return { stale_thresholds: st, visibility: vis };
-}
-
-function collectGaugeTable() {
-  // Returns { gname: { min, max, green: [lo, hi], yellow: [lo, hi] } }
-  // Only includes fields the user actually filled (empty = inherit previous).
-  const out = {};
-  const rows = document.querySelectorAll('#gauge-table-body tr');
-  const parseNum = v => (v === '' || v == null) ? null : Number(v);
-  rows.forEach(row => {
-    const gname = row.dataset.gname;
-    const min = parseNum(row.querySelector('[data-field="min"]').value);
-    const max = parseNum(row.querySelector('[data-field="max"]').value);
-    const gLo = parseNum(row.querySelector('[data-field="green-lo"]').value);
-    const gHi = parseNum(row.querySelector('[data-field="green-hi"]').value);
-    const yLo = parseNum(row.querySelector('[data-field="yellow-lo"]').value);
-    const yHi = parseNum(row.querySelector('[data-field="yellow-hi"]').value);
-    const patch = {};
-    if (min !== null) patch.min = min;
-    if (max !== null) patch.max = max;
-    if (gLo !== null && gHi !== null) patch.green = [gLo, gHi];
-    if (yLo !== null && yHi !== null) patch.yellow = [yLo, yHi];
-    if (Object.keys(patch).length) out[gname] = patch;
-  });
-  return out;
-}
-
-async function saveSettings() {
-  // Client-side (localStorage)
-  const prevTheme = resolvedTheme();
-  const themeRadio = document.querySelector('input[name="theme"]:checked');
-  SETTINGS.theme = themeRadio ? themeRadio.value : 'system';
-  SETTINGS.tempUnit = document.getElementById('s-temp-unit').value;
-  SETTINGS.showCharts = document.getElementById('s-show-charts').checked;
-  SETTINGS.chartSpanMin = Math.max(1, parseInt(document.getElementById('s-chart-span').value || 5, 10));
-  saveLocalSettings();
-  if (resolvedTheme() !== prevTheme) applyTheme();
-
-  // Server-side (/api/config)
-  const fields = collectFieldsTable();
-  const payload = {
-    rdc_ip: document.getElementById('s-rdc-ip').value.trim(),
-    cloud_dns: document.getElementById('s-cloud-dns').value.trim(),
-    internet_check_interval_s: parseInt(document.getElementById('s-check-interval').value || 30, 10),
-    internet_stable_before_proxy_s: parseInt(document.getElementById('s-stable-threshold').value || 300, 10),
-    oil_check_runtime_hours: parseInt(document.getElementById('s-oil-hours').value || 24, 10),
-    stale_seconds: parseInt(document.getElementById('s-stale-seconds').value || 45, 10),
-    gauges: collectGaugeTable(),
-    stale_thresholds: fields.stale_thresholds,
-    visibility: fields.visibility,
-  };
+async function loadSystem() {
   try {
-    await fetch('/api/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-  } catch (e) { console.error('config save failed', e); }
-
-  applyChartVisibility();
-  closeSettings();
+    const s = await api("/api/system"), h = s.host || {};
+    const kb = b => b == null ? "none yet" : b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.ceil(b / 1024) + " KB";
+    $("sy-host").textContent = `Event history ${kb(s.event_log_bytes)} · change log ${s.param_log_enabled ? kb(s.param_log_bytes) : "off"} · host load ${h.load1 ?? "—"} · ${h.disk_free_gb ?? "—"} GB free` + (s.controller_timezone ? ` · controller time zone ${s.controller_timezone}` : "");
+    $("foot").textContent = "rdc-proxy " + (s.version || "");
+  } catch (e) {}
+  if (cfgLoaded) return;
+  try {
+    const c = await api("/api/config");
+    for (const el of $("settings").querySelectorAll("input")) if (c[el.name] != null) el.value = c[el.name];
+    cfgLoaded = true;
+  } catch (e) {}
 }
 
-// ── View Toggle ──────────────────────────────────────────────────────────────
-let currentView = 'status';
-function showView(view) {
-  currentView = view;
-  document.getElementById('view-status').style.display = view === 'status' ? 'block' : 'none';
-  document.getElementById('view-dashboard').style.display = view === 'dashboard' ? 'block' : 'none';
-  document.getElementById('btn-status').className = 'view-btn' + (view === 'status' ? ' active' : '');
-  document.getElementById('btn-dashboard').className = 'view-btn' + (view === 'dashboard' ? ' active' : '');
-  if (view === 'dashboard' && !chartsInitialized) initCharts();
+/* ── History ── */
+function runRow(r) {
+  const chip = { outage: "crit", exercise: "ok", "loaded exercise": "ok", run: "" }[r.kind] ?? "";
+  const label = { outage: "Outage", exercise: "Exercise", "loaded exercise": "Loaded exercise", run: "Run" }[r.kind] || r.kind;
+  const tm = s => s ? esc(wall(fromIso(s))) : "—";
+  return `<tr><td><span class="chip ${chip}">${label}</span></td><td class="num">${tm(r.start)}</td><td class="num">${r.stop ? dur(r.duration_s) : "Running now"}</td><td class="num dim">${tm(r.transfer_to_generator)}</td><td class="num dim">${tm(r.transfer_to_utility)}</td></tr>`;
+}
+function evRow(e) {
+  return `<div class="ev ${e.kind}"><div class="ei">${ico(KIND_ICON[e.kind] || "info")}</div><div class="et">${esc(evLabel(e.label))}</div><div class="ew num">${esc(wall(fromIso(e.time)))}</div><div class="ec">code ${e.code}</div></div>`;
+}
+async function loadRuns() {
+  try {
+    const r = await api("/api/runs?limit=100"); runsCache = r.runs || [];
+    $("runs").innerHTML = runsCache.map(runRow).join(""); $("runs-empty").hidden = runsCache.length > 0;
+    const last = runsCache[0];
+    $("ov-lastrun").innerHTML = last ? `<div class="rows">` + row("Type", `<span class="chip ${{ outage: "crit", exercise: "ok", "loaded exercise": "ok" }[last.kind] || ""}">${{ outage: "Outage", exercise: "Exercise", "loaded exercise": "Loaded exercise", run: "Run" }[last.kind]}</span>`) +
+      row("Started", esc(wall(fromIso(last.start)))) + row("Duration", last.stop ? dur(last.duration_s) : "Running now") +
+      (last.transfer_to_generator ? row("Carried the home from", esc(wall(fromIso(last.transfer_to_generator)))) : "") + `</div>` : `<p class="note">No runs recorded yet.</p>`;
+  } catch (e) {}
+}
+async function loadEvents(more) {
+  try {
+    const offset = more ? evShown : 0;
+    const r = await api(`/api/events?limit=50&offset=${offset}&kind=${encodeURIComponent(evKind)}&q=${encodeURIComponent(evQuery)}`);
+    let list = r.events || [];
+    if (SAMPLE) { list = list.filter(e => (!evKind || e.kind === evKind) && (!evQuery || evLabel(e.label).toLowerCase().includes(evQuery.toLowerCase()) || String(e.code) === evQuery)); r.total = list.length; }
+    evTotal = r.total || 0; evShown = offset + list.length;
+    const html = list.map(evRow).join("");
+    if (more) $("events").insertAdjacentHTML("beforeend", html); else $("events").innerHTML = html;
+    $("events-empty").hidden = evShown > 0; $("ev-more").hidden = evShown >= evTotal;
+  } catch (e) {}
+}
+async function loadRecent() {
+  try {
+    const r = await api("/api/events?limit=5");
+    const list = (r.events || []).slice(0, 5);
+    $("ov-events").innerHTML = list.length ? list.map(evRow).join("") : `<p class="note">No events recorded yet.</p>`;
+  } catch (e) {}
 }
 
-// ── Per-gauge strip charts ───────────────────────────────────────────────────
-const METRICS = [
-  { id: 'util-v',     key: 'utilityVoltageV',     label: 'Utility Voltage',     unit: 'V',   color: '#3ddc84' },
-  { id: 'util-hz',    key: 'utilityFrequencyHz',  label: 'Utility Frequency',   unit: 'Hz',  color: '#5b9cf6' },
-  { id: 'batt',       key: 'batteryVoltageV',     label: 'Battery',             unit: 'V',   color: '#e3a34c' },
-  { id: 'ctrl-temp',  key: 'controllerTempF',     label: 'Controller Temp',     unit: '°F',  color: '#f6c75b', temp: true },
-  { id: 'oil-temp',   key: 'oilTempF',            label: 'Oil Temp',            unit: '°F',  color: '#e05252', temp: true },
-  { id: 'rpm',        key: 'engineSpeedRpm',      label: 'Engine Speed',        unit: 'RPM', color: '#dcc43d' },
-];
-const histories = {};  // id -> [{t, v}]
-const gaugeCharts = {};  // id -> Chart instance
-
-function pushMetric(id, value) {
-  if (value == null || isNaN(value)) return;
-  const now = Date.now();
-  const cutoff = now - SETTINGS.chartSpanMin * 60 * 1000;
-  const h = (histories[id] = histories[id] || []);
-  h.push({ t: now, v: value });
-  while (h.length && h[0].t < cutoff) h.shift();
+/* ── Trends ── */
+const TRENDS = [["engineSpeedRpm", "Engine speed", "RPM", 0, 200], ["generatorVoltageV", "Generator voltage", "V", 1, 30], ["engineFrequencyHz", "Frequency", "Hz", 1, 4],
+  ["engineHeadTempF", "Head temperature", "°F", 0, 40], ["utilityVoltageV", "Utility voltage", "V", 1, 30], ["batteryVoltageV", "Battery", "V", 1, 3]];
+async function loadTrends() {
+  let t; try { t = await api("/api/trends?window=" + win); } catch (e) { return; }
+  const now = t.now, t0 = now - win, W = 300, H = 64, P = 4;
+  $("trends").innerHTML = TRENDS.map(([k, label, unit, dec, span]) => {
+    const pts = (t.series[k] || []).filter(p => p[0] >= t0);
+    if (pts.length < 2) return `<div class="trend"><div class="th"><span>${label}</span></div><div class="empty">${pts.length ? "Steady at " + nf(pts[0][1], dec) + " " + unit : "No changes in this window"}</div></div>`;
+    let lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1]));
+    const vlo = lo, vhi = hi;
+    if (hi - lo < span) { const mid = (hi + lo) / 2; lo = mid - span / 2; hi = mid + span / 2; }
+    const x = ts => P + (ts - t0) / win * (W - 2 * P), y = v => H - P - (v - lo) / (hi - lo) * (H - 2 * P);
+    let d = "";
+    pts.forEach((p, i) => { d += i ? `H${x(p[0]).toFixed(1)}V${y(p[1]).toFixed(1)}` : `M${x(p[0]).toFixed(1)} ${y(p[1]).toFixed(1)}`; });
+    d += `H${x(now).toFixed(1)}`;
+    const lastV = pts[pts.length - 1][1];
+    return `<div class="trend"><div class="th"><span>${label}</span><b class="num">${nf(lastV, dec)} <small>${unit}</small></b></div>
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${label} trend"><line class="gr" x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}"/>
+      <path class="ar" d="${d}V${H}H${x(pts[0][0]).toFixed(1)}Z"/><path class="ln" d="${d}"/><circle class="end" cx="${x(now).toFixed(1)}" cy="${y(lastV).toFixed(1)}" r="2.6"/></svg>
+      <div class="tf"><span>low ${nf(vlo, dec)}</span><span>high ${nf(vhi, dec)}</span></div></div>`;
+  }).join("");
 }
 
-function ensureGaugeChart(metric) {
-  if (gaugeCharts[metric.id]) return gaugeCharts[metric.id];
-  const container = document.getElementById('chart-' + metric.id);
-  if (!container) return null;
-  const canvas = container.querySelector('canvas');
-  const tickColor = cssVar('--text-dim');
-  const gridColor = cssVar('--border-faint');
-  const c = new Chart(canvas, {
-    type: 'line',
-    data: { labels: [], datasets: [{
-      label: metric.label, borderColor: metric.color, backgroundColor: 'transparent',
-      borderWidth: 1.8, pointRadius: 0, tension: 0.2, data: [],
-    }] },
-    options: {
-      animation: false, responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { display: false }, tooltip: { enabled: true } },
-      scales: {
-        x: { ticks: { color: tickColor, maxTicksLimit: 6, font: { size: 10 }, maxRotation: 0 }, grid: { color: gridColor } },
-        y: { ticks: { color: tickColor, font: { size: 10 } }, grid: { color: gridColor } },
-      },
-    },
-  });
-  gaugeCharts[metric.id] = c;
-  return c;
+/* ── Tabs, theme, events ── */
+const TABS = ["overview", "live", "history", "system"];
+function show(tab) {
+  if (!TABS.includes(tab)) tab = "overview";
+  for (const t of TABS) $("tab-" + t).hidden = t !== tab;
+  document.querySelectorAll(".tab").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  if (tab === "overview") { loadRuns(); loadRecent(); }
+  if (tab === "live") loadTrends();
+  if (tab === "history") { loadRuns(); loadEvents(false); }
+  if (tab === "system") loadSystem();
+  window.scrollTo(0, 0);
 }
-
-function renderGaugeChart(metric) {
-  const container = document.getElementById('chart-' + metric.id);
-  if (!container || !container.classList.contains('show')) return;
-  const chart = ensureGaugeChart(metric);
-  if (!chart) return;
-  const h = histories[metric.id] || [];
-  const inC = metric.temp && SETTINGS.tempUnit === 'C';
-  chart.data.labels = h.map(p => new Date(p.t).toLocaleTimeString([], { hour12: false }));
-  chart.data.datasets[0].data = h.map(p => inC ? (p.v - 32) * 5 / 9 : p.v);
-  chart.data.datasets[0].label = `${metric.label} (${inC ? '°C' : metric.unit})`;
-  chart.update('none');
-}
-
-function applyChartVisibility() {
-  METRICS.forEach(m => {
-    const container = document.getElementById('chart-' + m.id);
-    if (!container) return;
-    container.classList.toggle('show', !!SETTINGS.showCharts);
-    if (SETTINGS.showCharts) renderGaugeChart(m);
-  });
-}
-
-// ── Network Diagnostics Charts (lazy init) ───────────────────────────────────
-let chartsInitialized = false;
-let chartPPS, chartBPS, chartPKT, chartERR;
-const MAX_POINTS = 120;
-
-function mkDataset(label, color) {
-  return { label, borderColor: color, backgroundColor: 'transparent', borderWidth: 1.8, pointRadius: 0, tension: 0, data: [] };
-}
-function mkChart(id, datasets) {
-  const tickColor = cssVar('--text-dim');
-  const gridColor = cssVar('--border-faint');
-  const legendColor = cssVar('--text-muted');
-  return new Chart(document.getElementById(id), {
-    type: 'line', data: { labels: [], datasets },
-    options: {
-      animation: false, responsive: true, maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      plugins: { legend: { labels: { color: legendColor, boxWidth: 12, font: { size: 11 } } } },
-      scales: {
-        x: { ticks: { color: tickColor, maxTicksLimit: 8, font: { size: 10 }, maxRotation: 0 }, grid: { color: gridColor } },
-        y: { beginAtZero: true, ticks: { color: tickColor, font: { size: 10 } }, grid: { color: gridColor } }
-      }
-    }
-  });
-}
-function initCharts() {
-  chartPPS = mkChart('chart-pps', [mkDataset('eth1 RX','#f6c75b'),mkDataset('eth1 TX','#e0943a'),mkDataset('eth0 RX','#5b9cf6'),mkDataset('eth0 TX','#3d6fbd')]);
-  chartBPS = mkChart('chart-bps', [mkDataset('eth1 RX','#f6c75b'),mkDataset('eth1 TX','#e0943a'),mkDataset('eth0 RX','#5b9cf6'),mkDataset('eth0 TX','#3d6fbd')]);
-  chartPKT = mkChart('chart-pkt', [mkDataset('eth1 avg','#f6c75b'),mkDataset('eth0 avg','#5b9cf6')]);
-  chartERR = mkChart('chart-err', [mkDataset('eth1 RX err','#e05252'),mkDataset('eth1 TX err','#c44040'),mkDataset('eth1 Drop','#e07a52'),mkDataset('eth1 CRC','#e0b052'),mkDataset('eth0 RX err','#a052e0'),mkDataset('eth0 TX err','#7a40c4'),mkDataset('eth0 Drop','#5280e0'),mkDataset('eth0 CRC','#52b0e0')]);
-  chartsInitialized = true;
-  applyRdcFilter();
-}
-function pushPt(chart, label, vals) {
-  chart.data.labels.push(label);
-  if (chart.data.labels.length > MAX_POINTS) chart.data.labels.shift();
-  chart.data.datasets.forEach((ds,i)=>{ ds.data.push(vals[i]||0); if(ds.data.length>MAX_POINTS) ds.data.shift(); });
-  chart.update('none');
-}
-const ETH0_IDX = {pps:[2,3],bps:[2,3],pkt:[1],err:[4,5,6,7]};
-let rdcOnly = true;
-function applyRdcFilter() {
-  if (!chartsInitialized) return;
-  const charts = {pps:chartPPS,bps:chartBPS,pkt:chartPKT,err:chartERR};
-  for (const [k,c] of Object.entries(charts))
-    for (const idx of (ETH0_IDX[k]||[]))
-      if (c.data.datasets[idx]) c.data.datasets[idx].hidden = rdcOnly;
-  Object.values(charts).forEach(c=>c.update('none'));
-  const btn = document.getElementById('btn-rdc-only');
-  btn.className = 'view-btn' + (rdcOnly ? ' active' : '');
-}
-function toggleRdcOnly() { rdcOnly = !rdcOnly; applyRdcFilter(); }
-function setErr(id,v) { const el=document.getElementById(id); if(!el) return; el.textContent=v; el.className=v>0?'val-warn':'val-ok'; }
-function fmt(v) { if(v>=1e6) return (v/1e6).toFixed(1)+'M'; if(v>=1e3) return (v/1e3).toFixed(1)+'K'; return Math.round(v).toString(); }
-
-// ── Gauge rendering ──────────────────────────────────────────────────────────
-
-function tempConvert(f) { return (f - 32) * 5 / 9; }
-
-function renderLinearGauge(containerId, cfg, value, opts = {}) {
-  const el = document.getElementById(containerId);
-  if (!el || !cfg) return;
-  const isTemp = !!opts.isTemp;
-  const asC = isTemp && SETTINGS.tempUnit === 'C';
-  const conv = v => (asC ? tempConvert(v) : v);
-
-  const min = conv(cfg.min || 0), max = conv(cfg.max || 100);
-  const green = (cfg.green || [cfg.min, cfg.max]).map(conv);
-  const yellow = (cfg.yellow || [cfg.min, cfg.max]).map(conv);
-  const dispValue = value != null ? conv(value) : null;
-
-  const pct = v => Math.max(0, Math.min(100, ((v - min) / (max - min)) * 100));
-  const colorClass = (v) => {
-    if (v >= green[0] && v <= green[1]) return 'color-green';
-    if (v >= yellow[0] && v <= yellow[1]) return 'color-yellow';
-    return 'color-red';
-  };
-  const unit = asC ? '°C' : (cfg.unit || '');
-  const label = cfg.label || '';
-
-  // Keep the overlay inside the gauge div on every rebuild so the
-  // no-data X is on top of the dimmed bands/label.
-  el.classList.add('nd-wrap');
-  el.classList.toggle('no-data', dispValue == null);
-  el.innerHTML = `
-    <div class="gauge-label">
-      <span class="name">${label}</span>
-      <span class="val ${dispValue != null ? colorClass(dispValue) : ''}">${dispValue != null ? dispValue.toFixed(1) : '—'} ${unit}</span>
-    </div>
-    <div class="gauge-track">
-      <div class="gauge-band band-red" style="left:0%;width:${pct(yellow[0])}%"></div>
-      <div class="gauge-band band-yellow" style="left:${pct(yellow[0])}%;width:${pct(green[0])-pct(yellow[0])}%"></div>
-      <div class="gauge-band band-green" style="left:${pct(green[0])}%;width:${pct(green[1])-pct(green[0])}%"></div>
-      <div class="gauge-band band-yellow" style="left:${pct(green[1])}%;width:${pct(yellow[1])-pct(green[1])}%"></div>
-      <div class="gauge-band band-red" style="left:${pct(yellow[1])}%;width:${100-pct(yellow[1])}%"></div>
-      ${dispValue != null ? `<div class="gauge-needle" style="left:${pct(dispValue)}%"></div>` : ''}
-    </div>
-    ${ND_OVERLAY_HTML}`;
-}
-
-function arcPath(cx, cy, r, startAngle, endAngle) {
-  const rad = a => (a - 90) * Math.PI / 180;
-  const x1 = cx + r * Math.cos(rad(startAngle));
-  const y1 = cy + r * Math.sin(rad(startAngle));
-  const x2 = cx + r * Math.cos(rad(endAngle));
-  const y2 = cy + r * Math.sin(rad(endAngle));
-  const large = (endAngle - startAngle > 180) ? 1 : 0;
-  return `M ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2}`;
-}
-
-function renderRpmGauge(rpm, cfg) {
-  if (!cfg) return;
-  const min = cfg.min || 0, max = cfg.max || 4500;
-  const green = cfg.green || [3540, 3660];
-  const yellow = cfg.yellow || [3400, 3800];
-  const cx = 100, cy = 105, r = 80;
-  const startA = -120, endA = 120;
-  const valToAngle = v => startA + ((v - min) / (max - min)) * (endA - startA);
-
-  document.getElementById('rpm-band-red-lo').setAttribute('d', arcPath(cx, cy, r, valToAngle(min), valToAngle(yellow[0])));
-  document.getElementById('rpm-band-yellow-lo').setAttribute('d', arcPath(cx, cy, r, valToAngle(yellow[0]), valToAngle(green[0])));
-  document.getElementById('rpm-band-green').setAttribute('d', arcPath(cx, cy, r, valToAngle(green[0]), valToAngle(green[1])));
-  document.getElementById('rpm-band-yellow-hi').setAttribute('d', arcPath(cx, cy, r, valToAngle(green[1]), valToAngle(yellow[1])));
-  document.getElementById('rpm-band-red-hi').setAttribute('d', arcPath(cx, cy, r, valToAngle(yellow[1]), valToAngle(max)));
-
-  const angle = valToAngle(Math.max(min, Math.min(max, rpm)));
-  const radA = (angle - 90) * Math.PI / 180;
-  const nx = cx + (r - 10) * Math.cos(radA);
-  const ny = cy + (r - 10) * Math.sin(radA);
-  const needle = document.getElementById('rpm-needle');
-  needle.setAttribute('x2', nx);
-  needle.setAttribute('y2', ny);
-
-  const colorClass = rpm >= green[0] && rpm <= green[1] ? 'color-green' :
-                     rpm >= yellow[0] && rpm <= yellow[1] ? 'color-yellow' : 'color-red';
-  const valEl = document.getElementById('rpm-value');
-  valEl.textContent = Math.round(rpm);
-  valEl.className = 'rpm-value ' + colorClass;
-}
-
-function colorForHz(hz, cfg) {
-  if (!cfg) return '';
-  const green = cfg.green || [59.5, 60.5];
-  const yellow = cfg.yellow || [59.0, 61.0];
-  if (hz >= green[0] && hz <= green[1]) return 'color-green';
-  if (hz >= yellow[0] && hz <= yellow[1]) return 'color-yellow';
-  return 'color-red';
-}
-
-function fmtDuration(secs) {
-  if (secs == null) return '—';
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  const s = Math.floor(secs % 60);
-  if (h > 0) return `${h}h ${String(m).padStart(2,'0')}m ${String(s).padStart(2,'0')}s`;
-  if (m > 0) return `${m}m ${String(s).padStart(2,'0')}s`;
-  return `${s}s`;
-}
-
-function fmtHours(v) { return v != null ? `${v.toFixed(1)} hrs` : '—'; }
-
-// ── No-Data overlay helpers ──────────────────────────────────────────────────
-// hasValue — legit numeric/string reading, not null/undefined/NaN.
-function hasValue(x) { return x != null && !(typeof x === 'number' && isNaN(x)); }
-
-// ND_OVERLAY_HTML — reused inside gauge-linear innerHTML rebuilds so the
-// overlay survives each render.
-const ND_OVERLAY_HTML =
-  '<div class="nd-overlay">' +
-    '<svg viewBox="0 0 100 100" preserveAspectRatio="none">' +
-      '<line x1="0" y1="0" x2="100" y2="100"/>' +
-      '<line x1="100" y1="0" x2="0" y2="100"/>' +
-    '</svg>' +
-    '<span class="nd-label">No Data</span>' +
-  '</div>';
-
-// Walk every .nd-wrap at load time and inject the overlay if missing.
-// Start every field in the no-data state so the dashboard says "No Data"
-// the instant it opens, before the first /api/status response arrives.
-// Each field leaves no-data on the first poll that actually carries a
-// fresh value for it, and re-enters if the server later prunes it.
-function installNoDataOverlays() {
-  document.querySelectorAll('.nd-wrap').forEach(el => {
-    if (!el.querySelector('.nd-overlay')) {
-      el.insertAdjacentHTML('beforeend', ND_OVERLAY_HTML);
-    }
-    el.classList.add('no-data');
-  });
-}
-installNoDataOverlays();
-
-function setNoData(id, missing) {
-  const el = typeof id === 'string' ? document.getElementById(id) : id;
-  if (!el) return;
-  el.classList.toggle('no-data', !!missing);
-}
-
-// Map backing telemetry field → the DOM container that represents it on
-// the dashboard. Containers not in this map are unaffected by visibility.
-const FIELD_CONTAINERS = {
-  utilityVoltageV:     'gauge-util-v',
-  batteryVoltageV:     'gauge-batt',
-  controllerTempC:     'gauge-ctrl-temp',
-  lubeOilTempC:        'gauge-oil-temp',
-  utilityFrequencyHz:  'num-util-hz',
-  generatorVoltageV:   'gauge-gen-v',
-  engineFrequencyHz:   'num-gen-hz',
-  engineSpeedRpm:      'rpm-card',
-  totalOperationHours: 'row-total-op-hours',
-  totalRuntimeHours:   'row-total-rt-hours',
-  maintHoursSinceLast: 'row-maint-hours',
-};
-
-// Apply {field: bool} visibility from the snapshot. False → hide the
-// container (no gauge, no No-Data overlay). Missing/true → restore CSS
-// default display (removing any inline override we added).
-function applyFieldVisibility(vis) {
-  for (const [field, containerId] of Object.entries(FIELD_CONTAINERS)) {
-    const el = document.getElementById(containerId);
-    if (!el) continue;
-    if (vis[field] === false) {
-      el.style.display = 'none';
-    } else {
-      el.style.removeProperty('display');
-    }
-  }
-}
-
-// ── Polling ──────────────────────────────────────────────────────────────────
+const current = () => TABS.find(t => !$("tab-" + t).hidden) || "overview";
+document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => { location.hash = b.dataset.tab; }));
+window.addEventListener("hashchange", () => show(location.hash.slice(1)));
+document.querySelector(".seg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  win = +b.dataset.win; document.querySelectorAll(".seg button").forEach(x => x.setAttribute("aria-pressed", x === b)); loadTrends();
+});
+$("filters").addEventListener("click", e => {
+  const b = e.target.closest(".fchip"); if (!b) return;
+  evKind = b.dataset.kind; document.querySelectorAll(".fchip").forEach(x => x.setAttribute("aria-pressed", x === b)); loadEvents(false);
+});
+$("ev-q").addEventListener("input", () => { clearTimeout(loadEvents.t); loadEvents.t = setTimeout(() => { evQuery = $("ev-q").value.trim(); loadEvents(false); }, 250); });
+$("ev-more").addEventListener("click", () => loadEvents(true));
+$("alerts").addEventListener("click", async e => {
+  if (!e.target.closest("[data-act=oil]")) return;
+  if (SAMPLE) return toast("This works on the live dashboard.");
+  await fetch("/api/reset-oil-check", { method: "POST" }); toast("Oil check recorded"); poll();
+});
+$("settings").addEventListener("submit", async e => {
+  e.preventDefault();
+  if (SAMPLE) return toast("Settings save on the live dashboard.");
+  const body = {};
+  for (const el of e.target.querySelectorAll("input")) body[el.name] = el.type === "number" ? Number(el.value) : el.value.trim();
+  try {
+    const r = await fetch("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    $("s-msg").textContent = r.ok ? "Saved." : "Could not save (" + r.status + ").";
+  } catch (err) { $("s-msg").textContent = "Could not reach the proxy."; }
+});
+document.addEventListener("click", e => { if (SAMPLE && e.target.closest("[data-live-link]")) { e.preventDefault(); toast("This link works on the live dashboard."); } });
+$("theme").addEventListener("click", () => {
+  const root = document.documentElement, dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  root.dataset.theme = dark ? "light" : "dark";
+  try { localStorage.setItem("rdc-theme", root.dataset.theme); } catch (e) {}
+});
+try { const t = localStorage.getItem("rdc-theme"); if (t === "dark" || t === "light") document.documentElement.dataset.theme = t; } catch (e) {}
 
 async function poll() {
-  try {
-    const resp = await fetch('/api/status');
-    if (resp.status === 401) { window.location = '/login'; return; }
-    const d = await resp.json();
-    const v = d.values || {};
-    const g = d.gauges || {};
-    const mode = d.mode;
-
-    // Version + identity
-    if (d.version) document.getElementById('version').textContent = d.version;
-    const model = v.modelCode || '';
-    const serial = v.serialNumber || '';
-    const identEl = document.getElementById('ident-tag');
-    if (model || serial) {
-      identEl.textContent = '— ' + [model, serial].filter(Boolean).join(' · ');
-    }
-
-    // Centered Generator State pill
-    const pill = document.getElementById('gen-state-pill');
-    // Shown state is decided server-side (state._generator_state) and can be
-    // "unknown"; `mode` above is only the internal threshold/visibility mode.
-    const gs = d.generator_state || 'unknown';
-    if (gs === 'standby') { pill.className = 'mode-standby'; pill.textContent = 'STANDBY'; }
-    else if (gs === 'exercise') { pill.className = 'mode-exercise'; pill.textContent = 'EXERCISE'; }
-    else if (gs === 'running') { pill.className = 'mode-running'; pill.textContent = 'RUNNING'; }
-    else if (gs === 'off') { pill.className = 'mode-running'; pill.textContent = 'OFF'; }
-    else { pill.className = 'mode-waiting'; pill.textContent = 'UNKNOWN'; }
-    pill.title = d.generator_state_reason || '';
-
-    // Connection strip
-    const pmEl = document.getElementById('proxy-mode');
-    pmEl.textContent = d.proxy_mode || '—';
-    pmEl.className = d.proxy_mode === 'proxy' ? 'on'
-      : d.proxy_mode === 'local' ? 'warn'
-      : d.proxy_mode === 'waiting' ? 'off' : '';
-
-    const mkStatus = (ok, label) => `<span class="${ok?'on':'off'}">${label || (ok?'connected':'disconnected')}</span>`;
-    document.getElementById('cloud-status').innerHTML = mkStatus(d.cloud_connected, d.cloud_ip || (d.cloud_connected ? 'connected' : 'disconnected'));
-    document.getElementById('rdc-status').innerHTML = mkStatus(d.rdc_connected);
-    document.getElementById('inet-status').innerHTML = mkStatus(d.internet_up);
-    if (d.last_update > 0) {
-      document.getElementById('last-update').textContent = new Date(d.last_update * 1000).toLocaleTimeString();
-    }
-
-    window.__lastSnap = d;
-    renderProxyExplain();
-
-    // Power source
-    const ps = document.getElementById('power-source');
-    const gt = document.getElementById('gen-timer');
-    // Decided server-side from fresh readings only (see state._power_source);
-    // anything it can't establish is shown as unknown, never as a default.
-    const src = d.power_source || 'unknown';
-    if (src === 'generator') {
-      ps.className = 'power-source power-generator';
-      ps.textContent = 'Home power provided by Generator';
-      gt.style.display = 'block';
-      if (d.gen_started_at) {
-        document.getElementById('gen-started').textContent = new Date(d.gen_started_at).toLocaleTimeString();
-      }
-      document.getElementById('gen-duration').textContent = fmtDuration(d.gen_duration_s);
-    } else if (src === 'utility' && gs === 'exercise') {
-      ps.className = 'power-source power-generator';
-      ps.textContent = 'Exercise in Progress';
-      gt.style.display = 'none';
-    } else if (src === 'utility') {
-      ps.className = 'power-source power-utility';
-      ps.textContent = 'Home power provided by Utility';
-      gt.style.display = 'none';
-    } else {
-      ps.className = 'power-source power-unknown';
-      ps.textContent = 'Power source unknown — ' + (d.power_source_reason || 'no data');
-      gt.style.display = 'none';
-    }
-    ps.title = d.power_source_reason || '';
-
-    // Gauges — pass raw value (undefined/null triggers the gauge's
-    // internal no-data overlay rather than showing a bogus 0).
-    renderLinearGauge('gauge-util-v', g.utility_v, v.utilityVoltageV);
-    renderLinearGauge('gauge-batt', g.battery_v, v.batteryVoltageV);
-    renderLinearGauge('gauge-ctrl-temp', g.controller_temp_f, v.controllerTempF, { isTemp: true });
-    renderLinearGauge('gauge-oil-temp', g.oil_temp_f, v.oilTempF, { isTemp: true });
-
-    // Utility Hz
-    const utilHz = v.utilityFrequencyHz;
-    const utilHzEl = document.getElementById('util-hz-val');
-    setNoData('num-util-hz', !hasValue(utilHz));
-    utilHzEl.textContent = hasValue(utilHz) ? utilHz.toFixed(1) + ' Hz' : '—';
-    utilHzEl.className = 'val ' + (hasValue(utilHz) ? colorForHz(utilHz, g.utility_hz) : '');
-
-    // Per-mode visibility: hide containers the user unchecked, show the
-    // rest. Every engine-related renderer runs unconditionally — if the
-    // field's Show is unchecked, applyFieldVisibility hides the container;
-    // if it's checked but the value is missing (engine-gated / stale),
-    // the No-Data overlay handles it. No more showEngine short-circuit.
-    const vis = d.visibility || {};
-    applyFieldVisibility(vis);
-
-    renderLinearGauge('gauge-gen-v', g.generator_v, v.generatorVoltageV);
-
-    const rpm = v.engineSpeedRpm;
-    setNoData('rpm-gauge-wrap', !hasValue(rpm));
-    renderRpmGauge(hasValue(rpm) ? rpm : 0, g.rpm);
-
-    const genHz = v.engineFrequencyHz;
-    const genHzEl = document.getElementById('gen-hz-val');
-    setNoData('num-gen-hz', !hasValue(genHz));
-    genHzEl.textContent = hasValue(genHz) ? genHz.toFixed(1) + ' Hz' : '—';
-    genHzEl.className = 'val ' + (hasValue(genHz) ? colorForHz(genHz, g.frequency_hz) : '');
-
-    // Push to per-gauge history buffers and refresh any visible charts
-    METRICS.forEach(m => {
-      pushMetric(m.id, v[m.key]);
-      if (document.getElementById('chart-' + m.id)?.classList.contains('show')) {
-        renderGaugeChart(m);
-      }
-    });
-
-    // Hours
-    setNoData('row-total-op-hours', !hasValue(v.totalOperationHours));
-    setNoData('row-total-rt-hours', !hasValue(v.totalRuntimeHours));
-    setNoData('row-maint-hours',    !hasValue(v.maintHoursSinceLast));
-    document.getElementById('total-op-hours').textContent = fmtHours(v.totalOperationHours);
-    document.getElementById('total-rt-hours').textContent = fmtHours(v.totalRuntimeHours);
-    document.getElementById('maint-hours').textContent    = fmtHours(v.maintHoursSinceLast);
-
-    // Oil warning
-    const oilWarn = document.getElementById('oil-warning');
-    if (d.oil_check_warn) {
-      oilWarn.classList.add('show');
-      document.getElementById('oil-runtime').textContent = d.oil_runtime_since_check.toFixed(1);
-    } else {
-      oilWarn.classList.remove('show');
-    }
-
-    // Events
-    const eventsEl = document.getElementById('events');
-    if (d.events && d.events.length > 0) {
-      eventsEl.innerHTML = d.events.map(e => `<div><span class="ev-ts">${e.ts}</span>${e.msg}</div>`).join('');
-    } else {
-      eventsEl.innerHTML = '<span class="ev-empty">No events recorded yet.</span>';
-    }
-
-    // ── Network Diagnostics view updates ────────────────────────────────
-    if (currentView === 'dashboard') {
-      const dc = d.dash_current || {};
-
-      if (dc.pi) {
-        const t = dc.pi.cpu_temp_c;
-        const tEl = document.getElementById('d-pi-temp');
-        tEl.textContent = t != null ? `${t.toFixed(1)}°C` : '—';
-        tEl.className = 'val' + (t > 80 ? ' crit' : t > 70 ? ' warn' : '');
-        const l = dc.pi.load1;
-        const lEl = document.getElementById('d-pi-load');
-        lEl.textContent = l != null ? `${l.toFixed(2)}` : '—';
-        const df = dc.pi.disk_free_gb, dt2 = dc.pi.disk_total_gb;
-        const dEl = document.getElementById('d-pi-disk');
-        dEl.textContent = df != null ? `${df.toFixed(1)}G/${dt2.toFixed(1)}G` : '—';
-      }
-
-      if (chartsInitialized && dc.eth0 && dc.eth1) {
-        const e0 = dc.eth0, e1 = dc.eth1;
-        const ts = dc.ts || '';
-        pushPt(chartPPS, ts, [e1.rx_pps,e1.tx_pps,e0.rx_pps,e0.tx_pps]);
-        pushPt(chartBPS, ts, [e1.rx_bps,e1.tx_bps,e0.rx_bps,e0.tx_bps]);
-        pushPt(chartPKT, ts, [e1.avg_pkt_size,e0.avg_pkt_size]);
-        pushPt(chartERR, ts, [e1.rx_errors,e1.tx_errors,e1.rx_dropped,e1.crc_errors,e0.rx_errors,e0.tx_errors,e0.rx_dropped,e0.crc_errors]);
-
-        setErr('d-e1-rx-err',e1.rx_errors); setErr('d-e1-tx-err',e1.tx_errors);
-        setErr('d-e1-rx-drop',e1.rx_dropped); setErr('d-e1-crc',e1.crc_errors);
-        setErr('d-e0-rx-err',e0.rx_errors); setErr('d-e0-tx-err',e0.tx_errors);
-        setErr('d-e0-rx-drop',e0.rx_dropped); setErr('d-e0-crc',e0.crc_errors);
-      }
-
-      if (dc.switch && dc.switch.ts) {
-        setErr('d-sw-rx-err', dc.switch['RX Total Error (MAC)'] || 0);
-        setErr('d-sw-tx-err', dc.switch['TX Total Error'] || 0);
-        setErr('d-sw-rx-drop', dc.switch['RX Pkt Discard'] || 0);
-        setErr('d-sw-fcs', (dc.switch['RX FCS Error']||0) + (dc.switch['TX FCS Error']||0));
-        const swAge = Math.round(Date.now()/1000 - dc.switch.ts);
-        document.getElementById('d-sw-detail').textContent =
-          `collisions:${dc.switch['TX Total Collision']||0} jabbers:${dc.switch['RX Jabbers Received']||0} age:${swAge}s`;
-      }
-
-      if (d.decoded && d.decoded.length > 0) {
-        document.getElementById('d-decoded-body').innerHTML = d.decoded.map(r =>
-          `<tr><td>${r.name}</td><td style="font-family:monospace;color:var(--text-muted);font-size:11px">${r.id_hex}</td><td style="text-align:right;font-family:monospace;font-weight:600">${typeof r.value==='number'?(Math.abs(r.value)>1e9?r.value.toExponential(3):r.value.toLocaleString()):r.value}</td><td>${r.units}</td></tr>`
-        ).join('');
-      }
-    }
-
-  } catch (e) {
-    console.error('poll error:', e);
-  }
-  setTimeout(poll, POLL_MS);
+  try { snap = await api("/api/status"); render(); } catch (e) {}
 }
-
-async function resetOilCheck() {
-  await fetch('/api/reset-oil-check', { method: 'POST' });
-}
-
-function renderProxyExplain() {
-  const el = document.getElementById('proxy-explain');
-  if (!el) return;
-  const d = window.__lastSnap;
-  if (!d) { el.textContent = 'Starting…'; return; }
-  const mode = d.proxy_mode || 'startup';
-  let remaining = null;
-  if (d.internet_stable_since && d.stable_threshold_s) {
-    const elapsed = (Date.now() / 1000) - d.internet_stable_since;
-    remaining = Math.max(0, Math.round(d.stable_threshold_s - elapsed));
-  }
-
-  if (mode === 'proxy') {
-    const ip = d.cloud_ip || d.cloud_reachable_ip || '?';
-    el.innerHTML = `<span class="proxy">● PROXY</span> — relaying RDC ↔ cloud <strong>${ip}</strong>`;
-  } else if (mode === 'local') {
-    if (!d.internet_up) {
-      el.innerHTML = `<span class="local">● LOCAL</span> — no internet; serving captured handshake locally`;
-    } else if (!d.cloud_reachable_ip) {
-      el.innerHTML = `<span class="local">● LOCAL</span> — cloud unreachable; serving captured handshake`;
-    } else if (remaining !== null && remaining > 0) {
-      el.innerHTML = `<span class="local">● LOCAL</span> — cloud <strong>${d.cloud_reachable_ip}</strong> online; switching to PROXY in <span class="count">${remaining}s</span>`;
-    } else {
-      el.innerHTML = `<span class="local">● LOCAL</span> — cloud <strong>${d.cloud_reachable_ip}</strong> online; awaiting RDC reconnect for PROXY switchover`;
-    }
-  } else if (mode === 'waiting') {
-    el.innerHTML = `<span class="wait">● WAITING</span> — no handshake captured yet; will promote to PROXY when internet returns`;
-  } else if (mode === 'startup') {
-    el.textContent = 'Starting…';
-  } else {
-    el.textContent = mode;
-  }
-}
-
-setInterval(renderProxyExplain, 1000);
-
-// Honor initial chart-visibility setting on first paint
-applyChartVisibility();
+if (SAMPLE) $("sample-banner").hidden = false;
+show(location.hash.slice(1));
 poll();
-</script>
+if (!SAMPLE) {
+  setInterval(poll, 2000);
+  setInterval(() => { const t = current(); if (t === "live") loadTrends(); }, 5000);
+  setInterval(() => { const t = current(); if (t === "overview") { loadRuns(); loadRecent(); } if (t === "system") loadSystem(); }, 30000);
+}
+{% endraw %}</script>
 </body>
 </html>

@@ -21,6 +21,13 @@ from rdc_proxy.wire import (
 )
 
 
+# Readings kept as short in-memory series for the dashboard's trend lines.
+TREND_FIELDS = (
+    "engineSpeedRpm", "generatorVoltageV", "engineFrequencyHz", "engineHeadTempF",
+    "lubeOilTempC", "utilityVoltageV", "batteryVoltageV", "generatorLoadW",
+)
+TREND_POINTS = 2400
+
 # atsPosition (0x0960) and atsSourcesAvailable (0x0961, a bit mask).
 ATS_ON_UTILITY = 1
 ATS_ON_GENERATOR = 2
@@ -95,6 +102,8 @@ class GeneratorState:
         # controller event (see persist.start_event_log).
         self._event_sink = None
         self._stream = StreamParser()
+        # Recent values of the readings the dashboard draws as trend lines.
+        self._trends = {f: deque(maxlen=TREND_POINTS) for f in TREND_FIELDS}
 
     @property
     def rdc_connected(self):
@@ -127,6 +136,9 @@ class GeneratorState:
             self.values[name] = value
             self.value_timestamps[name] = now
             self._restored.discard(name)
+            trend = self._trends.get(name)
+            if trend is not None and isinstance(value, (int, float)):
+                trend.append((round(now, 1), value))
             self.last_update = now
 
             if name == "utilityVoltageV" and value < 10 and old and old > 100:
@@ -546,6 +558,20 @@ class GeneratorState:
                 n += 1
         return n
 
+    def get_trends(self, window_s=3600, max_points=600):
+        """{field: [[ts, value], ...]} for the last window_s seconds. Values
+        are only reported on change, so each series is a step line."""
+        cutoff = time.time() - window_s
+        out = {}
+        with self.lock:
+            for field, series in self._trends.items():
+                pts = [p for p in series if p[0] >= cutoff]
+                if len(pts) > max_points:
+                    step = len(pts) / max_points
+                    pts = [pts[int(i * step)] for i in range(max_points - 1)] + [pts[-1]]
+                out[field] = [list(p) for p in pts]
+        return out
+
     def get_display_mode(self):
         with self.lock:
             return self._display_mode()
@@ -634,6 +660,13 @@ class GeneratorState:
                 "power_source_reason": power_source_reason,
                 "utility_age_s": round(now - util_ts, 1) if util_ts else None,
                 "restored_fields": sorted(self._restored),
+                # Everything last reported, held (not pruned), with its age:
+                # the RDC only reports changes.
+                "all_values": dict(self.values),
+                "ages": {k: round(now - ts, 1) for k, ts in self.value_timestamps.items()},
+                "last_rx_age_s": round(now - self.last_rx, 1) if self.last_rx else None,
+                "connected_for_s": round(now - self.rdc_connected_since, 1) if self.rdc_connected_since else None,
+                "unmapped_count": len(self._unmapped),
                 "values": vals,
                 "visibility": visibility,
                 "proxy_mode": self.proxy_mode,

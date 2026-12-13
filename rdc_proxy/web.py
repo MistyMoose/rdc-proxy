@@ -18,7 +18,8 @@ from rdc_proxy.config import (
     VISIBILITY_DEFAULTS,
     save_config,
 )
-from rdc_proxy.dashboard import get_dashboard_state, snapshot_decoded
+from rdc_proxy import history
+from rdc_proxy.dashboard import get_dashboard_state, pi_health, snapshot_decoded
 from rdc_proxy.paramlog import param_log_path
 from rdc_proxy.persist import events_path
 from rdc_proxy.state import STATE
@@ -270,6 +271,60 @@ def api_status():
     snap["decoded"] = snapshot_decoded()
     snap["version"] = __version__
     return jsonify(snap)
+
+
+@app.route("/api/events")
+def api_events():
+    """Recorded controller events, newest first. ?kind= ?q= ?limit= ?offset="""
+    events = history.filter_events(
+        history.load_events(CFG), request.args.get("kind"), request.args.get("q"))
+    try:
+        limit = max(1, min(500, int(request.args.get("limit", 100))))
+        offset = max(0, int(request.args.get("offset", 0)))
+    except ValueError:
+        limit, offset = 100, 0
+    events.reverse()
+    return jsonify({"total": len(events), "offset": offset, "events": events[offset:offset + limit]})
+
+
+@app.route("/api/runs")
+def api_runs():
+    """Engine runs built from the event history, newest first."""
+    runs = history.build_runs(history.load_events(CFG))
+    runs.reverse()
+    try:
+        limit = max(1, min(500, int(request.args.get("limit", 100))))
+    except ValueError:
+        limit = 100
+    return jsonify({"total": len(runs), "runs": runs[:limit]})
+
+
+@app.route("/api/trends")
+def api_trends():
+    try:
+        window = max(60, min(24 * 3600, int(request.args.get("window", 3600))))
+    except ValueError:
+        window = 3600
+    return jsonify({"window_s": window, "now": time.time(), "series": STATE.get_trends(window)})
+
+
+@app.route("/api/system")
+def api_system():
+    """Host health and file sizes for the System tab."""
+    def size(path):
+        try:
+            return os.path.getsize(path)
+        except OSError:
+            return None
+    return jsonify({
+        "host": pi_health(),
+        "event_log_bytes": size(history.events_path(CFG)),
+        "param_log_bytes": size(param_log_path(CFG)),
+        "param_log_enabled": bool(CFG.get("param_log")),
+        "controller_timezone": CFG.get("controller_timezone") or "",
+        "login_enabled": AUTH is not None,
+        "version": __version__,
+    })
 
 
 @app.route("/api/unmapped")
