@@ -219,8 +219,8 @@ class GeneratorState:
     def _send_event(self, received, code, label, when):
         """Hand one event to the history sink. True if it was new there."""
         sink = self._event_sink
-        if sink is None:
-            return True
+        if sink is None or when is None:
+            return True                   # undated: shown live, never written to the history
         try:
             return sink(received, code, label, when.isoformat(sep=" ") if when else "") is not False
         except Exception as e:
@@ -231,7 +231,11 @@ class GeneratorState:
         """The controller's whole event history, sent at session start."""
         now = time.time()
         new = 0
-        for code, ticks, subtype, param in sorted(records, key=lambda r: r[1] or 0):
+        # Entries with no timestamp are the controller's empty/undated slots:
+        # they cannot be dated or de-duplicated, so they are not history.
+        undated = sum(1 for r in records if not r[1])
+        records = [r for r in records if r[1]]
+        for code, ticks, subtype, param in sorted(records, key=lambda r: r[1]):
             if self._send_event(now, code, event_label(code, subtype, param), _ticks_to_naive(ticks)):
                 new += 1
         newest = max((r for r in records if r[1]), key=lambda r: r[1], default=None)
@@ -244,7 +248,8 @@ class GeneratorState:
                 "ts": datetime.now().strftime("%H:%M:%S"),
                 "msg": f"Controller event history received: {len(records)} entries ({new} new)",
             })
-        print(f"[events] history received: {len(records)} entries, {new} new", flush=True)
+        print(f"[events] history received: {len(records)} dated entries, {new} new"
+              + (f" ({undated} undated skipped)" if undated else ""), flush=True)
 
     def _ingest_events(self, rid, vlen, val):
         """Controller event record(s): what just happened, with its own time."""

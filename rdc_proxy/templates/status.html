@@ -415,7 +415,7 @@ const ATS = { 1: "Utility", 2: "Generator" };
 const SRC_AVAIL = { 0: "None", 1: "Utility", 2: "Generator", 3: "Utility and generator" };
 const SHED = [["loadShed_HVAC_A", "HVAC A"], ["loadShed_HVAC_B", "HVAC B"], ["loadShed_Load_A", "Load A"], ["loadShed_Load_B", "Load B"], ["loadShed_Load_C", "Load C"], ["loadShed_Load_D", "Load D"]];
 const FIELD_NAME = { atsGeneratorVoltageV: "Generator voltage at the switch", utilityVoltageV: "Utility voltage", generatorVoltageV: "Generator voltage", batteryVoltageV: "Battery voltage", engineFrequencyHz: "Frequency", engineSpeedRpm: "Engine speed" };
-const evLabel = l => String(l || "").replace(/^Threshold: (\w+) (rose|dropped)$/, (m, f, d) => `${FIELD_NAME[f] || f} ${d === "rose" ? "rose past its threshold" : "dropped below its threshold"}`);
+const evLabel = l => String(l || "").replace(/^Utility restored transfer back$/, "Utility restored, transferred back").replace(/^Threshold: (\w+) (rose|dropped)$/, (m, f, d) => `${FIELD_NAME[f] || f} ${d === "rose" ? "rose past its threshold" : "dropped below its threshold"}`);
 const KIND_ICON = { run: "engine", transfer: "swap", exercise: "flag", settings: "sliders", threshold: "alert", other: "info" };
 
 /* ── Small builders ── */

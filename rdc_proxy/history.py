@@ -38,7 +38,7 @@ def _parse_time(text):
 def load_events(cfg):
     """Every recorded event, oldest first by the controller's own time.
     Each: {time, received, code, label, kind}; time is the controller's
-    wall-clock time as an ISO string (falls back to when it was received)."""
+    wall-clock time as an ISO string; rows without one are ignored."""
     path = events_path(cfg)
     if not os.path.exists(path):
         return []
@@ -50,7 +50,9 @@ def load_events(cfg):
                     code = int(row.get("code", ""))
                 except ValueError:
                     continue
-                when = _parse_time(row.get("controller_time", "")) or _parse_time(row.get("received", ""))
+                # Rows without the controller's own time were undated slots
+                # written by 0.4.4+mistymoose.10/.11 at each connection.
+                when = _parse_time(row.get("controller_time", ""))
                 if when is None:
                     continue
                 out.append({

@@ -39,7 +39,7 @@ def test_runs_are_built_and_classified(isolated_cfg):
 def test_events_load_sorted_filter_and_tolerate_bad_rows(isolated_cfg):
     _write(isolated_cfg, list(reversed(ROWS)) + [("", "x", "bad code"), ("not a date", 5, "bad time")])
     events = history.load_events(isolated_cfg)
-    assert len(events) == len(ROWS) + 1                                    # bad time falls back to received
+    assert len(events) == len(ROWS)                                        # rows without a controller time are ignored
     assert events[0]["label"] == "Scheduled exercise started" and events[0]["kind"] == "exercise"
     assert [e["code"] for e in history.filter_events(events, kind="transfer")] == [165, 164]
     assert len(history.filter_events(events, query="engine")) == 5
@@ -63,3 +63,26 @@ def test_history_api(isolated_cfg, fresh_state, monkeypatch):
     assert sysinfo["event_log_bytes"] > 0 and sysinfo["login_enabled"] is False
     snap = c.get("/api/status").get_json()
     assert snap["all_values"]["engineSpeedRpm"] == 3600 and snap["ages"]["engineSpeedRpm"] < 5
+
+
+def test_undated_history_entries_are_not_recorded():
+    """The controller's history holds slots with no timestamp; they must not
+    become events stamped with the time of each connection."""
+    import struct
+    from rdc_proxy import state as st
+    from rdc_proxy.wire import EVENT_RECORD_LEN
+
+    def rec(code, ticks):
+        b = bytearray(EVENT_RECORD_LEN)
+        struct.pack_into("<H", b, 0, code); struct.pack_into("<q", b, 2, ticks); struct.pack_into("<I", b, 28, 31)
+        return bytes(b)
+    base = 639_000_000_000_000_000
+    recs = [rec(125, base + i * 10_000_000) for i in range(st.EVENT_HISTORY_MIN + 5)] + [rec(126, 0), rec(233, 0), rec(164, 0)]
+    val = struct.pack("<I", len(recs)) + b"".join(recs)
+    S = st.GeneratorState(); got = []
+    S.set_event_sink(lambda ts, code, label, when: got.append((code, when)))
+    for _ in range(2):
+        assert S._ingest_events(0x2715, len(val), val)
+    assert all(when for _, when in got) and {c for c, _ in got} == {125}
+    S._ingest_events(0x2715, 54, struct.pack("<I", 1) + rec(126, 0))       # undated live record: not written either
+    assert all(when for _, when in got)
