@@ -92,11 +92,14 @@ DEFAULT_CONFIG = {
     # (for working out new mappings). Rotated once at param_log_max_mb.
     "param_log": False,
     "param_log_max_mb": 20,
-    # Dashboard access control. web_allowed_ips: client addresses that may
-    # connect at all (empty = any). web_auth: HTTP Basic login; generate the
-    # hash with `python -m rdc_proxy.hashpw`. Both off by default.
+    # Dashboard access control, both off by default.
+    # web_allowed_ips: client addresses that may connect at all (empty = any).
+    # web_login: require signing in. The account is created in the browser
+    # at /setup using a one-time code printed to the service log, and is
+    # stored in <config_dir>/web-auth.json (see rdc_proxy/auth.py).
     "web_allowed_ips": [],
-    "web_auth": {"username": "", "password_hash": ""},
+    "web_login": False,
+    "web_session_days": 30,
     "mqtt": {
         "enabled": False,
         "host": "homeassistant.local",

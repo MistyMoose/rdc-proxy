@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} — Kohler Generator Monitor</title>
+<style>
+  :root { --bg:#f5f7fa; --panel:#fff; --text:#1f2530; --muted:#5a6472; --border:#d8dde4;
+          --accent:#1f7a45; --accent-text:#fff; --err-bg:#fbe9e9; --err:#a32626; --ok-bg:#e3f4ea; --ok:#1f6b3d; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0d0f14; --panel:#161920; --text:#c8cdd6; --muted:#7a8494; --border:#252932;
+            --accent:#3ddc84; --accent-text:#0d0f14; --err-bg:#3a1a1a; --err:#f08a8a; --ok-bg:#16301f; --ok:#7fe0a8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         background:var(--bg); color:var(--text); padding:16px;
+         font:15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { width:100%; max-width:380px; background:var(--panel); border:1px solid var(--border);
+         border-radius:10px; padding:28px; }
+  h1 { font-size:19px; margin:0 0 4px; }
+  p.sub { margin:0 0 20px; color:var(--muted); font-size:13px; }
+  label { display:block; font-size:13px; font-weight:600; margin:14px 0 4px; }
+  input { width:100%; padding:10px 12px; font:inherit; color:var(--text); background:var(--bg);
+          border:1px solid var(--border); border-radius:6px; }
+  input:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  button { width:100%; margin-top:22px; padding:11px; font:inherit; font-weight:600; cursor:pointer;
+           color:var(--accent-text); background:var(--accent); border:0; border-radius:6px; }
+  button.secondary { margin-top:10px; background:transparent; color:var(--muted); border:1px solid var(--border); }
+  .msg { padding:10px 12px; border-radius:6px; font-size:13px; margin-bottom:6px; }
+  .msg.err { background:var(--err-bg); color:var(--err); }
+  .msg.ok  { background:var(--ok-bg);  color:var(--ok); }
+  .hint { font-size:12px; color:var(--muted); margin-top:4px; }
+  code { font-size:12px; }
+  a { color:var(--muted); font-size:13px; }
+  .foot { margin-top:18px; text-align:center; }
+</style>
+</head>
+<body>
+<main>
+  <h1>{{ title }}</h1>
+  <p class="sub">Kohler Generator Monitor</p>
+  {% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+  {% if notice %}<div class="msg ok" role="status">{{ notice }}</div>{% endif %}
+
+  {% if page == "login" %}
+  <form method="post" action="/login">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label for="username">Username</label>
+    <input id="username" name="username" autocomplete="username" required autofocus>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button type="submit">Sign in</button>
+  </form>
+
+  {% elif page == "setup" %}
+  <form method="post" action="/setup">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="code">Setup code</label>
+    <input id="code" name="code" autocomplete="off" required autofocus placeholder="XXXX-XXXX">
+    <div class="hint">Printed in the service log: <code>journalctl -u rdc-proxy | grep "setup code"</code></div>
+    <label for="username">Username</label>
+    <input id="username" name="username" autocomplete="username" required>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" required minlength="{{ min_len }}">
+    <div class="hint">At least {{ min_len }} characters.</div>
+    <label for="confirm">Password again</label>
+    <input id="confirm" name="confirm" type="password" autocomplete="new-password" required>
+    <button type="submit">Create account</button>
+  </form>
+
+  {% elif page == "account" %}
+  <p class="sub">Signed in as <strong>{{ username }}</strong></p>
+  <form method="post" action="/account">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="current">Current password</label>
+    <input id="current" name="current" type="password" autocomplete="current-password" required>
+    <label for="password">New password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" required minlength="{{ min_len }}">
+    <div class="hint">At least {{ min_len }} characters. Other signed-in browsers are signed out.</div>
+    <label for="confirm">New password again</label>
+    <input id="confirm" name="confirm" type="password" autocomplete="new-password" required>
+    <button type="submit">Change password</button>
+  </form>
+  <form method="post" action="/logout">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="secondary">Sign out</button>
+  </form>
+  <div class="foot"><a href="/">Back to dashboard</a></div>
+  {% endif %}
+</main>
+</body>
+</html>

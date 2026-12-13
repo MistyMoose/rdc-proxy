@@ -1,14 +1,17 @@
 """Flask dashboard server."""
 
-import hashlib
 import hmac
 import os
+import secrets
 import time
+from datetime import timedelta
+from urllib.parse import quote, urlsplit
 
-from flask import Flask, Response, jsonify, render_template, request, send_file
-from werkzeug.security import check_password_hash
+from flask import Flask, Response, jsonify, redirect, render_template, request, send_file, session
+from flask.sessions import SecureCookieSessionInterface
 
 from rdc_proxy import __version__
+from rdc_proxy.auth import MIN_PASSWORD_LEN, AuthStore, Lockout, auth_path, validate_new_credentials
 from rdc_proxy.config import (
     CFG,
     STALE_THRESHOLDS_DEFAULTS,
@@ -27,42 +30,208 @@ app = Flask(
 )
 
 
-# Digests of Authorization headers that already passed the (deliberately
-# slow) password-hash check, so the dashboard's 2-second polling doesn't
-# re-run it on every request. Keyed with the configured hash, so changing
-# the password invalidates the cache.
-_auth_ok = set()
+class _SessionInterface(SecureCookieSessionInterface):
+    """Mark the session cookie Secure when the browser reached us over HTTPS
+    (directly or through a reverse proxy that says so)."""
+
+    def get_cookie_secure(self, app):
+        return request.is_secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+
+
+app.session_interface = _SessionInterface()
+app.config.update(
+    SESSION_COOKIE_NAME="rdc_proxy_session",
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
+
+AUTH = None            # AuthStore, set by init_auth() when web_login is on
+LOCKOUT = Lockout()
+_PUBLIC_ENDPOINTS = {"static", "login", "setup"}
+
+
+def init_auth():
+    """Load the account store and signing key. Call after the config is loaded."""
+    global AUTH
+    if not CFG.get("web_login"):
+        AUTH = None
+        return None
+    AUTH = AuthStore(auth_path(CFG.get("config_dir", "/etc/rdc-proxy")))
+    app.secret_key = AUTH.secret_key
+    app.permanent_session_lifetime = timedelta(days=float(CFG.get("web_session_days", 30)))
+    if not AUTH.has_user():
+        code = AUTH.new_setup_code()
+        print(f"[auth] no dashboard account yet — open /setup and enter setup code: {code}", flush=True)
+    else:
+        print(f"[auth] dashboard login enabled (user: {AUTH.username})", flush=True)
+    return AUTH
+
+
+def _logged_in():
+    return (
+        AUTH is not None and AUTH.has_user()
+        and session.get("u") == AUTH.username
+        and hmac.compare_digest(str(session.get("v", "")), AUTH.session_tag())
+    )
+
+
+def _csrf_token():
+    if "csrf" not in session:
+        session["csrf"] = secrets.token_urlsafe(24)
+    return session["csrf"]
+
+
+def _csrf_ok():
+    sent = request.form.get("csrf", "")
+    return bool(sent) and hmac.compare_digest(sent, str(session.get("csrf", "")))
+
+
+def _safe_next(target):
+    """Only ever redirect to a path on this site."""
+    if target and target.startswith("/") and not target.startswith("//") and "\\" not in target:
+        return target
+    return "/"
+
+
+def _auth_page(page, title, status=200, **ctx):
+    resp = Response(
+        render_template("auth.html", page=page, title=title, csrf=_csrf_token(),
+                        min_len=MIN_PASSWORD_LEN, error=ctx.pop("error", None),
+                        notice=ctx.pop("notice", None), **ctx),
+        status=status,
+    )
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def _start_session(username):
+    session.clear()
+    session.permanent = True
+    session["u"] = username
+    session["v"] = AUTH.session_tag()
+    _csrf_token()
 
 
 @app.before_request
 def _access_control():
-    """Optional gate for every route: client-address allowlist, then login."""
+    """Gate for every route: client-address allowlist, then login."""
     allowed = CFG.get("web_allowed_ips") or []
     if allowed and request.remote_addr not in allowed:
         return Response("Forbidden\n", 403, mimetype="text/plain")
 
-    auth_cfg = CFG.get("web_auth") or {}
-    user, pw_hash = auth_cfg.get("username"), auth_cfg.get("password_hash")
-    if not (user and pw_hash):
+    # Cross-site POSTs are refused outright (SameSite=Lax already withholds
+    # the cookie; this also covers browsers that don't honour it).
+    if request.method == "POST":
+        origin = request.headers.get("Origin")
+        if origin and urlsplit(origin).netloc != request.host:
+            return Response("Cross-site request refused\n", 403, mimetype="text/plain")
+
+    if AUTH is None or request.endpoint in _PUBLIC_ENDPOINTS:
         return None
-    header = request.headers.get("Authorization", "")
-    key = hashlib.sha256((pw_hash + "\0" + user + "\0" + header).encode()).hexdigest()
-    if key in _auth_ok:
+    if _logged_in():
         return None
-    a = request.authorization
-    if (
-        a is not None and a.type == "basic"
-        and hmac.compare_digest((a.username or "").encode(), user.encode())
-        and check_password_hash(pw_hash, a.password or "")
-    ):
-        if len(_auth_ok) > 32:
-            _auth_ok.clear()
-        _auth_ok.add(key)
-        return None
-    return Response(
-        "Authentication required\n", 401,
-        {"WWW-Authenticate": 'Basic realm="rdc-proxy"'}, mimetype="text/plain",
-    )
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "login required"}), 401
+    if not AUTH.has_user():
+        return redirect("/setup")
+    if request.method != "GET":
+        return redirect("/login")
+    return redirect("/login?next=" + quote(request.full_path.rstrip("?"), safe="/"))
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if AUTH is None:
+        return redirect("/")
+    if not AUTH.has_user():
+        return redirect("/setup")
+    nxt = _safe_next(request.values.get("next", "/"))
+    if request.method == "GET":
+        return redirect(nxt) if _logged_in() else _auth_page("login", "Sign in", next=nxt)
+
+    client = request.remote_addr
+    wait = LOCKOUT.locked_for(client)
+    if wait:
+        return _auth_page("login", "Sign in", 429, next=nxt,
+                          error=f"Too many failed attempts. Try again in {wait} seconds.")
+    if not _csrf_ok():
+        return _auth_page("login", "Sign in", 400, next=nxt, error="Form expired. Please try again.")
+    if AUTH.verify(request.form.get("username", ""), request.form.get("password", "")):
+        LOCKOUT.success(client)
+        _start_session(AUTH.username)
+        return redirect(nxt)
+    LOCKOUT.failure(client)
+    print(f"[auth] failed sign-in from {client}", flush=True)
+    return _auth_page("login", "Sign in", 401, next=nxt, error="Wrong username or password.")
+
+
+@app.route("/setup", methods=["GET", "POST"])
+def setup():
+    if AUTH is None:
+        return redirect("/")
+    if AUTH.has_user():
+        return redirect("/login")
+    if request.method == "GET":
+        return _auth_page("setup", "Create dashboard account")
+
+    client = request.remote_addr
+    wait = LOCKOUT.locked_for(client)
+    if wait:
+        return _auth_page("setup", "Create dashboard account", 429,
+                          error=f"Too many failed attempts. Try again in {wait} seconds.")
+    if not _csrf_ok():
+        return _auth_page("setup", "Create dashboard account", 400, error="Form expired. Please try again.")
+    if not AUTH.check_setup_code(request.form.get("code", "")):
+        LOCKOUT.failure(client)
+        print(f"[auth] wrong setup code from {client}", flush=True)
+        return _auth_page("setup", "Create dashboard account", 401, error="That setup code isn't right.")
+    username = request.form.get("username", "").strip()
+    password = request.form.get("password", "")
+    problem = validate_new_credentials(username, password, request.form.get("confirm", ""))
+    if problem:
+        return _auth_page("setup", "Create dashboard account", 400, error=problem)
+    AUTH.set_user(username, password)
+    LOCKOUT.success(client)
+    print(f"[auth] dashboard account created (user: {username})", flush=True)
+    _start_session(username)
+    return redirect("/")
+
+
+@app.route("/account", methods=["GET", "POST"])
+def account():
+    if AUTH is None:
+        return redirect("/")
+    if request.method == "GET":
+        return _auth_page("account", "Account", username=AUTH.username)
+
+    client = request.remote_addr
+    wait = LOCKOUT.locked_for(client)
+    if wait:
+        return _auth_page("account", "Account", 429, username=AUTH.username,
+                          error=f"Too many failed attempts. Try again in {wait} seconds.")
+    if not _csrf_ok():
+        return _auth_page("account", "Account", 400, username=AUTH.username,
+                          error="Form expired. Please try again.")
+    if not AUTH.verify(AUTH.username, request.form.get("current", "")):
+        LOCKOUT.failure(client)
+        return _auth_page("account", "Account", 401, username=AUTH.username,
+                          error="Current password is wrong.")
+    password = request.form.get("password", "")
+    problem = validate_new_credentials(AUTH.username, password, request.form.get("confirm", ""))
+    if problem:
+        return _auth_page("account", "Account", 400, username=AUTH.username, error=problem)
+    AUTH.set_user(AUTH.username, password)
+    print("[auth] dashboard password changed", flush=True)
+    _start_session(AUTH.username)      # keep this browser signed in; others are signed out
+    return _auth_page("account", "Account", username=AUTH.username, notice="Password changed.")
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    if AUTH is not None and not _csrf_ok():
+        return Response("Form expired\n", 400, mimetype="text/plain")
+    session.clear()
+    return redirect("/login" if AUTH is not None else "/")
 
 
 @app.route("/param-log.csv")
@@ -79,7 +248,7 @@ def index():
     # dashboard_version is baked into the served HTML. If the user's browser
     # has a stale cached copy, the dashboard version shown in the UI will
     # lag behind the /api/status version — an immediate visible tell.
-    return render_template("status.html", dashboard_version=__version__)
+    return render_template("status.html", dashboard_version=__version__, login_enabled=AUTH is not None)
 
 
 @app.route("/api/status")
@@ -257,6 +426,7 @@ def api_config():
 
 
 def run_web():
+    init_auth()
     app.run(
         host=CFG.get("web_listen_addr", "0.0.0.0"),
         port=CFG.get("web_port", 80),

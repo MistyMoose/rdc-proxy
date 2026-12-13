@@ -37,11 +37,16 @@ Changes from upstream:
 - **Dashboard access control**, both off by default and not changeable from
   the dashboard itself:
   - `"web_allowed_ips": ["192.0.2.10"]` — only these client addresses may
-    connect (e.g. only your reverse proxy).
-  - `"web_auth": {"username": "...", "password_hash": "..."}` — HTTP Basic
-    login on every route. Generate the hash with
-    `python -m rdc_proxy.hashpw`. Basic auth sends the password with each
-    request, so pair it with the allowlist and an HTTPS reverse proxy.
+    connect (e.g. only your HTTPS reverse proxy).
+  - `"web_login": true` — every page and API route needs a signed-in session.
+    On first start a one-time **setup code** is printed to the service log;
+    open the dashboard, enter the code and choose a username and password.
+    After that there is a normal sign-in page, an Account page (change
+    password, sign out) and a lockout after repeated failures (5 misses lock
+    for 60 s, doubling to 15 min). The account lives in
+    `<config_dir>/web-auth.json` (mode 600, password stored only as a hash).
+    Forgotten password: `python -m rdc_proxy.resetlogin`, restart the
+    service, and use the new setup code.
 
 ## What it does
 

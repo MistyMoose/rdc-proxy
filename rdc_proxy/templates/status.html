@@ -479,6 +479,7 @@
     <button class="view-btn active" id="btn-status" onclick="showView('status')">Status</button>
     <button class="view-btn" id="btn-dashboard" onclick="showView('dashboard')">Network Diagnostics</button>
     <button class="gear-btn" id="btn-settings" onclick="openSettings()" title="Settings">⚙</button>
+    {% if login_enabled %}<a class="gear-btn" href="/account" title="Account and sign out" style="text-decoration:none; width:auto; padding:0 10px; font-size:12px">Account</a>{% endif %}
   </div>
 </header>
 
@@ -1422,6 +1423,7 @@ function applyFieldVisibility(vis) {
 async function poll() {
   try {
     const resp = await fetch('/api/status');
+    if (resp.status === 401) { window.location = '/login'; return; }
     const d = await resp.json();
     const v = d.values || {};
     const g = d.gauges || {};
