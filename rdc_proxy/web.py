@@ -1,10 +1,12 @@
 """Flask dashboard server."""
 
+import hashlib
+import hmac
 import os
-
 import time
 
-from flask import Flask, Response, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request, send_file
+from werkzeug.security import check_password_hash
 
 from rdc_proxy import __version__
 from rdc_proxy.config import (
@@ -14,6 +16,7 @@ from rdc_proxy.config import (
     save_config,
 )
 from rdc_proxy.dashboard import get_dashboard_state, snapshot_decoded
+from rdc_proxy.paramlog import param_log_path
 from rdc_proxy.state import STATE
 
 _PKG = os.path.dirname(__file__)
@@ -22,6 +25,53 @@ app = Flask(
     template_folder=os.path.join(_PKG, "templates"),
     static_folder=os.path.join(_PKG, "static"),
 )
+
+
+# Digests of Authorization headers that already passed the (deliberately
+# slow) password-hash check, so the dashboard's 2-second polling doesn't
+# re-run it on every request. Keyed with the configured hash, so changing
+# the password invalidates the cache.
+_auth_ok = set()
+
+
+@app.before_request
+def _access_control():
+    """Optional gate for every route: client-address allowlist, then login."""
+    allowed = CFG.get("web_allowed_ips") or []
+    if allowed and request.remote_addr not in allowed:
+        return Response("Forbidden\n", 403, mimetype="text/plain")
+
+    auth_cfg = CFG.get("web_auth") or {}
+    user, pw_hash = auth_cfg.get("username"), auth_cfg.get("password_hash")
+    if not (user and pw_hash):
+        return None
+    header = request.headers.get("Authorization", "")
+    key = hashlib.sha256((pw_hash + "\0" + user + "\0" + header).encode()).hexdigest()
+    if key in _auth_ok:
+        return None
+    a = request.authorization
+    if (
+        a is not None and a.type == "basic"
+        and hmac.compare_digest((a.username or "").encode(), user.encode())
+        and check_password_hash(pw_hash, a.password or "")
+    ):
+        if len(_auth_ok) > 32:
+            _auth_ok.clear()
+        _auth_ok.add(key)
+        return None
+    return Response(
+        "Authentication required\n", 401,
+        {"WWW-Authenticate": 'Basic realm="rdc-proxy"'}, mimetype="text/plain",
+    )
+
+
+@app.route("/param-log.csv")
+def param_log_download():
+    """Download the parameter change log (see paramlog)."""
+    path = param_log_path(CFG)
+    if not os.path.exists(path):
+        return Response("param_log is off or nothing has been logged yet\n", 404, mimetype="text/plain")
+    return send_file(path, mimetype="text/csv", as_attachment=True, download_name="param-log.csv")
 
 
 @app.route("/")

@@ -26,6 +26,17 @@ Changes from upstream:
   unless a utility-voltage reading newer than `power_source_max_age_s`
   (default 120) supports "Utility" or "Generator". `/api/status` carries
   `power_source`, `power_source_reason` and `utility_age_s`.
+- **Parameter change log.** With `"param_log": true`, every value change
+  (mapped or not) is appended to `<config_dir>/param-log.csv`, rotated once at
+  `param_log_max_mb` (default 20), downloadable at `/param-log.csv`.
+- **Dashboard access control**, both off by default and not changeable from
+  the dashboard itself:
+  - `"web_allowed_ips": ["192.0.2.10"]` — only these client addresses may
+    connect (e.g. only your reverse proxy).
+  - `"web_auth": {"username": "...", "password_hash": "..."}` — HTTP Basic
+    login on every route. Generate the hash with
+    `python -m rdc_proxy.hashpw`. Basic auth sends the password with each
+    request, so pair it with the allowlist and an HTTPS reverse proxy.
 
 ## What it does
 

@@ -88,6 +88,15 @@ DEFAULT_CONFIG = {
     "stale_thresholds": STALE_THRESHOLDS_DEFAULTS,
     "visibility": VISIBILITY_DEFAULTS,
     "config_dir": "/etc/rdc-proxy",
+    # Write every parameter value change to <config_dir>/param-log.csv
+    # (for working out new mappings). Rotated once at param_log_max_mb.
+    "param_log": False,
+    "param_log_max_mb": 20,
+    # Dashboard access control. web_allowed_ips: client addresses that may
+    # connect at all (empty = any). web_auth: HTTP Basic login; generate the
+    # hash with `python -m rdc_proxy.hashpw`. Both off by default.
+    "web_allowed_ips": [],
+    "web_auth": {"username": "", "password_hash": ""},
     "mqtt": {
         "enabled": False,
         "host": "homeassistant.local",
