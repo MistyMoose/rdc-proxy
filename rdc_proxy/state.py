@@ -41,7 +41,8 @@ class GeneratorState:
         self.proxy_mode = "startup"
         self.cloud_ip = None
         self.cloud_connected = False
-        self.rdc_connected = False
+        self._rdc_connected = False
+        self.rdc_connected_since = None
         self.internet_up = False
         self.internet_stable_since = None
         # Latest result of a cloud-reachability probe (TCP connect to cloud:5253).
@@ -68,6 +69,19 @@ class GeneratorState:
         # Fields whose value was restored from disk and not yet reported in
         # this run (see persist.py).
         self._restored = set()
+
+    @property
+    def rdc_connected(self):
+        return self._rdc_connected
+
+    @rdc_connected.setter
+    def rdc_connected(self, value):
+        value = bool(value)
+        if value and not self._rdc_connected:
+            self.rdc_connected_since = time.time()
+        elif not value:
+            self.rdc_connected_since = None
+        self._rdc_connected = value
 
     def add_update_listener(self, fn):
         with self.lock:
@@ -219,14 +233,77 @@ class GeneratorState:
         with self.lock:
             return {k: dict(v) for k, v in self._side_channels.items()}
 
+    def _engine_rpm(self, now):
+        """(rpm, age_s, running): last reported engine speed.
+
+        `running` needs a *recent* report above idle. A running engine's speed
+        keeps changing, so it is re-reported every few seconds; an old
+        reading above idle means we missed the stop (e.g. across a restart),
+        not that the engine is still turning.
+        """
+        rpm = self.values.get("engineSpeedRpm")
+        ts = self.value_timestamps.get("engineSpeedRpm")
+        if rpm is None or ts is None:
+            return None, None, False
+        age = now - ts
+        return rpm, age, bool(rpm > 100 and age <= CFG.get("engine_fresh_s", 60))
+
     def _display_mode(self):
-        rpm = self.values.get("engineSpeedRpm", 0) or 0
+        """Internal mode for per-mode thresholds/visibility. Always one of
+        standby/exercise/running (standby when unsure) — what is *shown* as
+        the generator state comes from _generator_state, which can say
+        "unknown"."""
+        _rpm, _age, running = self._engine_rpm(time.time())
         util_v = self.values.get("utilityVoltageV", 0) or 0
-        if rpm > 100 and util_v < 10:
+        if running and util_v < 10:
             return "running"
-        if rpm > 100:
+        if running:
             return "exercise"
         return "standby"
+
+    def _link_problem(self, now):
+        """Reason the RDC link can't be trusted right now, or None."""
+        if not self.rdc_connected:
+            return "generator controller not connected"
+        if self.last_rx <= 0 or (now - self.last_rx) > CFG.get("power_source_max_age_s", 120):
+            return "no data from the controller recently"
+        return None
+
+    def _generator_state(self, now):
+        """(state, reason): standby / exercise / running / unknown.
+
+        Never a default. "standby" is only reported once the link has been
+        live for standby_settle_s with no engine activity: the RDC reports
+        changes, so a running engine shows up within seconds.
+        """
+        problem = self._link_problem(now)
+        if problem:
+            return "unknown", problem
+        rpm, age, running = self._engine_rpm(now)
+        util_v = self.values.get("utilityVoltageV")
+        if running:
+            if util_v is None:
+                return "unknown", f"engine running at {rpm} RPM, utility voltage not reported yet"
+            if util_v < 10:
+                return "running", f"engine at {rpm} RPM, utility absent"
+            if util_v > 100:
+                return "exercise", f"engine at {rpm} RPM, utility present ({util_v} V)"
+            return "unknown", f"engine at {rpm} RPM, utility voltage low ({util_v} V)"
+        if rpm is not None and rpm > 100 and "engineSpeedRpm" not in self._restored \
+                and self.rdc_connected_since is not None \
+                and self.value_timestamps["engineSpeedRpm"] >= self.rdc_connected_since:
+            # Reported above idle during this connection, then went quiet
+            # without a stop being reported.
+            return "unknown", f"last engine speed report ({rpm} RPM) is {_fmt_age(age)} old"
+        live_for = now - (self.rdc_connected_since or now)
+        settle = CFG.get("standby_settle_s", 60)
+        if live_for < settle:
+            return "unknown", "just connected, watching for engine activity"
+        return "standby", f"no engine activity in {_fmt_age(live_for)} of live data"
+
+    def get_generator_state(self):
+        with self.lock:
+            return self._generator_state(time.time())
 
     def _power_source(self, now):
         """(source, reason): what is feeding the house.
@@ -237,12 +314,9 @@ class GeneratorState:
         connection, or nothing at all received for power_source_max_age_s),
         or never having been told the utility voltage. Never a default.
         """
-        max_silence = CFG.get("power_source_max_age_s", 120)
-        if not self.rdc_connected:
-            return "unknown", "generator controller not connected"
-        silence = now - self.last_rx
-        if self.last_rx <= 0 or silence > max_silence:
-            return "unknown", "no data from the controller recently"
+        problem = self._link_problem(now)
+        if problem:
+            return "unknown", problem
         util_v = self.values.get("utilityVoltageV")
         if util_v is None:
             return "unknown", "utility voltage not reported yet"
@@ -250,10 +324,10 @@ class GeneratorState:
         note = f"last reported {age} ago"
         if "utilityVoltageV" in self._restored:
             note += ", before the last restart"
-        rpm = self.values.get("engineSpeedRpm") or 0
+        _rpm, _age, running = self._engine_rpm(now)
         if util_v > 100:
             return "utility", f"utility at {util_v} V ({note})"
-        if util_v < 10 and rpm > 100:
+        if util_v < 10 and running:
             return "generator", f"utility absent, engine running ({note})"
         if util_v < 10:
             return "unknown", f"utility absent, engine not reported running ({note})"
@@ -370,10 +444,13 @@ class GeneratorState:
             visibility = CFG.get("visibility", {}).get(mode, {})
 
             power_source, power_source_reason = self._power_source(now)
+            generator_state, generator_state_reason = self._generator_state(now)
             util_ts = self.value_timestamps.get("utilityVoltageV")
 
             return {
                 "mode": mode,
+                "generator_state": generator_state,
+                "generator_state_reason": generator_state_reason,
                 "power_source": power_source,
                 "power_source_reason": power_source_reason,
                 "utility_age_s": round(now - util_ts, 1) if util_ts else None,

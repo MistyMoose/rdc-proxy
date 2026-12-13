@@ -90,6 +90,11 @@ DEFAULT_CONFIG = {
     # source is reported as "unknown". (Not the age of the utility reading:
     # the RDC only reports changes, so a steady reading can be hours old.)
     "power_source_max_age_s": 120,
+    # Generator state: an engine-speed report above idle only counts as
+    # "running" if it is this recent, and "standby" is only reported after
+    # the link has been live this long with no engine activity.
+    "engine_fresh_s": 60,
+    "standby_settle_s": 60,
     # Save the last reported values to <config_dir>/last-values.json and
     # restore them at startup (the RDC does not repeat them on reconnect).
     "persist_values": True,

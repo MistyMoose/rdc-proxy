@@ -1440,10 +1440,14 @@ async function poll() {
 
     // Centered Generator State pill
     const pill = document.getElementById('gen-state-pill');
-    if (mode === 'standby') { pill.className = 'mode-standby'; pill.textContent = 'STANDBY'; }
-    else if (mode === 'exercise') { pill.className = 'mode-exercise'; pill.textContent = 'EXERCISE'; }
-    else if (mode === 'running') { pill.className = 'mode-running'; pill.textContent = 'RUNNING'; }
-    else { pill.className = 'mode-waiting'; pill.textContent = (d.proxy_mode || 'starting').toUpperCase(); }
+    // Shown state is decided server-side (state._generator_state) and can be
+    // "unknown"; `mode` above is only the internal threshold/visibility mode.
+    const gs = d.generator_state || 'unknown';
+    if (gs === 'standby') { pill.className = 'mode-standby'; pill.textContent = 'STANDBY'; }
+    else if (gs === 'exercise') { pill.className = 'mode-exercise'; pill.textContent = 'EXERCISE'; }
+    else if (gs === 'running') { pill.className = 'mode-running'; pill.textContent = 'RUNNING'; }
+    else { pill.className = 'mode-waiting'; pill.textContent = 'UNKNOWN'; }
+    pill.title = d.generator_state_reason || '';
 
     // Connection strip
     const pmEl = document.getElementById('proxy-mode');
@@ -1477,7 +1481,7 @@ async function poll() {
         document.getElementById('gen-started').textContent = new Date(d.gen_started_at).toLocaleTimeString();
       }
       document.getElementById('gen-duration').textContent = fmtDuration(d.gen_duration_s);
-    } else if (src === 'utility' && mode === 'exercise') {
+    } else if (src === 'utility' && gs === 'exercise') {
       ps.className = 'power-source power-generator';
       ps.textContent = 'Exercise in Progress';
       gt.style.display = 'none';

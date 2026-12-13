@@ -375,3 +375,73 @@ def test_missing_or_corrupt_values_file_is_harmless(fresh_state, isolated_cfg):
     assert load_values(isolated_cfg, fresh_state) == 0
     open(values_path(isolated_cfg), "w").write('{"values": {"x": "bad", "y": [1, "nope"], "z": [[1], 5]}}')
     assert load_values(isolated_cfg, fresh_state) == 0 and fresh_state.snapshot()["values"] == {}
+
+
+# ── Generator state (shown state; may be "unknown") ──────────────────────
+
+def _live_for(state, seconds):
+    """Connected `seconds` ago with data just received."""
+    import time
+    state.rdc_connected = True
+    state.rdc_connected_since = time.time() - seconds
+    state.last_rx = time.time()
+
+
+def test_generator_state_unknown_without_a_live_link(fresh_state, isolated_cfg):
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "unknown" and "not connected" in snap["generator_state_reason"]
+    _live_for(fresh_state, 300)
+    fresh_state.last_rx -= 121
+    assert fresh_state.snapshot()["generator_state"] == "unknown"
+
+
+def test_generator_state_unknown_until_link_has_settled(fresh_state, isolated_cfg):
+    _live_for(fresh_state, 10)
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "unknown" and "just connected" in snap["generator_state_reason"]
+    _live_for(fresh_state, 61)
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "standby" and "no engine activity" in snap["generator_state_reason"]
+
+
+def test_generator_state_exercise_and_running(fresh_state, isolated_cfg):
+    _live_for(fresh_state, 300)
+    fresh_state.update("engineSpeedRpm", 3600)
+    assert fresh_state.snapshot()["generator_state"] == "unknown"     # utility not reported yet
+    fresh_state.update("utilityVoltageV", 248.3)
+    assert fresh_state.snapshot()["generator_state"] == "exercise"
+    fresh_state.update("utilityVoltageV", 0.0)
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "running" and snap["power_source"] == "generator"
+    fresh_state.update("engineSpeedRpm", 0)
+    assert fresh_state.snapshot()["generator_state"] == "standby"
+
+
+def test_engine_speed_that_went_quiet_is_not_trusted(fresh_state, isolated_cfg):
+    # Above idle during this connection, then no reports: we missed something.
+    _live_for(fresh_state, 600)
+    fresh_state.update("utilityVoltageV", 0.0)
+    fresh_state.update("engineSpeedRpm", 3600)
+    fresh_state.value_timestamps["engineSpeedRpm"] -= 300
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "unknown" and "5 min old" in snap["generator_state_reason"]
+    assert snap["power_source"] == "unknown" and snap["mode"] == "standby"
+
+
+def test_engine_speed_restored_from_before_a_restart_does_not_mean_running(fresh_state, isolated_cfg):
+    import time
+    fresh_state.restore_values({"engineSpeedRpm": [3600, time.time() - 7200],
+                                "utilityVoltageV": [248.3, time.time() - 7200]})
+    _live_for(fresh_state, 120)
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "standby" and snap["power_source"] == "utility"
+
+
+def test_connected_since_tracks_the_connection(fresh_state):
+    assert fresh_state.rdc_connected is False and fresh_state.rdc_connected_since is None
+    fresh_state.rdc_connected = True
+    first = fresh_state.rdc_connected_since
+    fresh_state.rdc_connected = True                                   # no reset while still connected
+    assert fresh_state.rdc_connected_since == first
+    fresh_state.rdc_connected = False
+    assert fresh_state.rdc_connected_since is None

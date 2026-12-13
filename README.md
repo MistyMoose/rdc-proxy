@@ -34,10 +34,16 @@ Changes from upstream:
   flipping to "No Data", and the last reported values are saved to
   `<config_dir>/last-values.json` and restored at startup
   (`persist_values`, on by default).
-- **Power source over MQTT.** The same derived value is published as a Home
-  Assistant enum sensor ("Power Source": `utility` / `generator` /
-  `unknown`) with the reason and the utility reading's age as attributes. It
-  is re-evaluated every 5 seconds, so it turns `unknown` when readings go
+- **Generator state never defaults to Standby.** The dashboard pill shows
+  `unknown` until the link is live; `standby` only after it has been live for
+  `standby_settle_s` (default 60) with no engine activity; `exercise` /
+  `running` only on an engine-speed report newer than `engine_fresh_s`
+  (default 60). `/api/status` carries `generator_state` and its reason.
+- **Power source and generator state over MQTT.** Both derived values are
+  published as Home Assistant enum sensors ("Power Source": `utility` /
+  `generator` / `unknown`; "Generator State": `standby` / `exercise` /
+  `running` / `unknown`) with the reason as an attribute. They
+  are re-evaluated every 5 seconds, so it turns `unknown` when readings go
   stale or the RDC disconnects.
 - **Parameter change log.** With `"param_log": true`, every value change
   (mapped or not) is appended to `<config_dir>/param-log.csv`, rotated once at

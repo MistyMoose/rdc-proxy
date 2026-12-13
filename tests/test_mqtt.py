@@ -281,3 +281,24 @@ def test_power_source_reports_generator_and_disconnect(fresh_state, isolated_cfg
     pub.publish_power_source(fresh_state, now=1005.0)
     states = [p for t, p in _power_source_msgs(client) if t.endswith("powerSource")]
     assert states == ["generator", "unknown"]
+
+
+def test_generator_state_is_published_as_enum_with_reason(fresh_state, isolated_cfg):
+    import time
+    client = FakeMqttClient()
+    pub = MqttPublisher(_cfg(device_id="gen1"), client_factory=lambda: client)
+    pub.publish_power_source(fresh_state, now=1000.0)                  # not connected yet
+
+    fresh_state.rdc_connected = True
+    fresh_state.rdc_connected_since = time.time() - 300
+    fresh_state.last_rx = time.time()
+    pub.publish_power_source(fresh_state, now=1005.0)
+
+    msgs = [(t, p) for t, p, _q, _r in client.published]
+    disc = json.loads(next(p for t, p in msgs if t.endswith("generatorState/config")))
+    assert disc["name"] == "Generator State" and disc["device_class"] == "enum"
+    assert disc["options"] == ["standby", "exercise", "running", "unknown"]
+    states = [p for t, p in msgs if t == disc["state_topic"]]
+    assert states == ["unknown", "standby"]
+    attrs = [json.loads(p) for t, p in msgs if t == disc["json_attributes_topic"]]
+    assert "not connected" in attrs[0]["reason"] and "no engine activity" in attrs[1]["reason"]

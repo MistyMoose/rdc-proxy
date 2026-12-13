@@ -49,6 +49,10 @@ DEVICE_FIELDS = {"modelCode", "serialNumber"}
 POWER_SOURCE_FIELD = "powerSource"
 POWER_SOURCE_OPTIONS = ["utility", "generator", "unknown"]
 FIELD_META[POWER_SOURCE_FIELD] = {"device_class": "enum", "options": POWER_SOURCE_OPTIONS}
+GENERATOR_STATE_FIELD = "generatorState"
+GENERATOR_STATE_OPTIONS = ["standby", "exercise", "running", "unknown"]
+FIELD_META[GENERATOR_STATE_FIELD] = {"device_class": "enum", "options": GENERATOR_STATE_OPTIONS}
+DERIVED_FIELDS = (POWER_SOURCE_FIELD, GENERATOR_STATE_FIELD)
 
 
 def _slug(value):
@@ -106,8 +110,7 @@ class MqttPublisher:
         self._serial_number = None
         self._model_code = None
         self._availability_online = False
-        self._power_source_sent = None
-        self._power_source_sent_at = 0.0
+        self._derived_sent = {}      # field -> ((state, reason), sent_at)
         self.power_source_interval = float(cfg.get("power_source_interval_s", 5))
         self.power_source_heartbeat = float(cfg.get("power_source_heartbeat_s", 60))
 
@@ -163,28 +166,36 @@ class MqttPublisher:
                 print(f"[mqtt] power source publish failed: {e}", flush=True)
 
     def publish_power_source(self, state, now=None):
-        """Publish the derived power source if it changed or the heartbeat is due."""
+        """Publish the derived sensors (power source, generator state) that
+        changed or whose heartbeat is due. Returns True if anything was sent."""
         now = time.time() if now is None else now
         source, reason, utility_age_s = state.get_power_source()
-        current = (source, reason)
-        due = (now - self._power_source_sent_at) >= self.power_source_heartbeat
-        if current == self._power_source_sent and not due:
+        gen_state, gen_reason = state.get_generator_state()
+        sent = self._publish_derived(
+            POWER_SOURCE_FIELD, source, {"reason": reason, "utility_age_s": utility_age_s}, now)
+        sent = self._publish_derived(
+            GENERATOR_STATE_FIELD, gen_state, {"reason": gen_reason}, now) or sent
+        return sent
+
+    def _publish_derived(self, field, value, attributes, now):
+        current = (value, attributes.get("reason"))
+        last, sent_at = self._derived_sent.get(field, (None, 0.0))
+        if current == last and (now - sent_at) < self.power_source_heartbeat:
             return False
-        self._publish_discovery(POWER_SOURCE_FIELD)
+        self._publish_discovery(field)
         self.client.publish(
-            _topic(self.base_topic, POWER_SOURCE_FIELD, "attributes"),
-            json.dumps({"reason": reason, "utility_age_s": utility_age_s}, sort_keys=True),
+            _topic(self.base_topic, field, "attributes"),
+            json.dumps(attributes, sort_keys=True),
             qos=self.qos,
             retain=self.retain,
         )
         self.client.publish(
-            _topic(self.base_topic, POWER_SOURCE_FIELD),
-            source,
+            _topic(self.base_topic, field),
+            value,
             qos=self.qos,
             retain=self.retain,
         )
-        self._power_source_sent = current
-        self._power_source_sent_at = now
+        self._derived_sent[field] = (current, now)
         return True
 
     def publish_availability(self, online):
@@ -274,7 +285,7 @@ class MqttPublisher:
         if unit:
             payload["unit_of_measurement"] = HA_UNITS.get(unit, unit)
         payload.update(FIELD_META.get(field, {}))
-        if field == POWER_SOURCE_FIELD:
+        if field in DERIVED_FIELDS:
             payload["json_attributes_topic"] = _topic(self.base_topic, field, "attributes")
 
         self.client.publish(
