@@ -14,8 +14,10 @@ from datetime import datetime, timedelta
 
 from rdc_proxy.config import CFG
 from rdc_proxy.wire import (
-    ACTIVE_CONDITIONS_PARAM, EVENT_PARAM, PARAM_MAP, decode_value, describe_raw,
-    event_label, iter_tlv_records, parse_event_records,
+    ACTIVE_CONDITIONS_PARAM, EVENT_HISTORY_MIN, EVENT_PARAM, EXERCISE_START_EVENTS,
+    GENSET_EXERCISE_STATES, GENSET_STATE_OFF, GENSET_STATE_STANDBY, PARAM_MAP,
+    StreamParser, decode_value, describe_raw, event_label, genset_state_label,
+    parse_event_records,
 )
 
 
@@ -24,7 +26,6 @@ ATS_ON_UTILITY = 1
 ATS_ON_GENERATOR = 2
 SOURCE_UTILITY = 1
 SOURCE_GENERATOR = 2
-EXERCISE_ACTIVE_CONDITION = "170"     # in activeConditionCodes while an exercise runs
 
 
 def _ticks_to_naive(ticks):
@@ -93,6 +94,7 @@ class GeneratorState:
         # Optional callable(received_ts, code, label, controller_time_iso) per
         # controller event (see persist.start_event_log).
         self._event_sink = None
+        self._stream = StreamParser()
 
     @property
     def rdc_connected(self):
@@ -103,6 +105,7 @@ class GeneratorState:
         value = bool(value)
         if value and not self._rdc_connected:
             self.rdc_connected_since = time.time()
+            self._stream.reset()          # a new connection starts on a frame boundary
         elif not value:
             self.rdc_connected_since = None
         self._rdc_connected = value
@@ -169,9 +172,12 @@ class GeneratorState:
             print(f"[state] change sink failed: {e}", flush=True)
 
     def ingest_buffer(self, buf):
-        if buf:
-            self.last_rx = time.time()
-        for rid, vlen, val in iter_tlv_records(buf):
+        """Feed bytes from the RDC. Frames may span calls; they are reassembled."""
+        if not buf:
+            return
+        now = time.time()
+        self.last_rx = now
+        for rid, vlen, val in self._stream.feed(buf, now):
             if rid == EVENT_PARAM and self._ingest_events(rid, vlen, val):
                 continue
             if rid == ACTIVE_CONDITIONS_PARAM and self._ingest_active_conditions(rid, vlen, val):
@@ -186,13 +192,47 @@ class GeneratorState:
                 # Mapped id, but a value shape the decoder can't read.
                 self._note_unmapped(rid, vlen, val, name=name)
                 continue
+            if name == "engineHeadTempF" and not (0 <= decoded <= 600):
+                continue                  # -20 idle sentinel, ~1020 bogus sample at start
             changed = self._change_sink is not None and self.values.get(name) != decoded
             self.update(name, decoded)
+            if name == "generatorStatusCode":
+                self.update("gensetState", genset_state_label(decoded))
             if changed:
                 self._emit_change(time.time(), rid, name, vlen, decoded, val.hex())
 
     def set_event_sink(self, fn):
         self._event_sink = fn
+
+    def _send_event(self, received, code, label, when):
+        """Hand one event to the history sink. True if it was new there."""
+        sink = self._event_sink
+        if sink is None:
+            return True
+        try:
+            return sink(received, code, label, when.isoformat(sep=" ") if when else "") is not False
+        except Exception as e:
+            print(f"[state] event sink failed: {e}", flush=True)
+            return True
+
+    def _import_event_history(self, records):
+        """The controller's whole event history, sent at session start."""
+        now = time.time()
+        new = 0
+        for code, ticks, subtype, param in sorted(records, key=lambda r: r[1] or 0):
+            if self._send_event(now, code, event_label(code, subtype, param), _ticks_to_naive(ticks)):
+                new += 1
+        newest = max((r for r in records if r[1]), key=lambda r: r[1], default=None)
+        if newest and newest[1] > (self.values.get("lastEventTime") or 0):
+            self.update("lastEventCode", newest[0])
+            self.update("lastEvent", event_label(newest[0], newest[2], newest[3]))
+            self.update("lastEventTime", newest[1])
+        with self.lock:
+            self._events.appendleft({
+                "ts": datetime.now().strftime("%H:%M:%S"),
+                "msg": f"Controller event history received: {len(records)} entries ({new} new)",
+            })
+        print(f"[events] history received: {len(records)} entries, {new} new", flush=True)
 
     def _ingest_events(self, rid, vlen, val):
         """Controller event record(s): what just happened, with its own time."""
@@ -200,9 +240,15 @@ class GeneratorState:
         if not records:
             return False
         now = time.time()
-        for code, ticks in records:
-            label = event_label(code)
+        if len(records) > EVENT_HISTORY_MIN:
+            self._import_event_history(records)
+            self._emit_change(now, rid, "controllerEventHistory", vlen, len(records), "")
+            return True
+        for code, ticks, subtype, param in records:
+            label = event_label(code, subtype, param)
             when = _ticks_to_naive(ticks)
+            if not self._send_event(now, code, label, when):
+                continue                  # already recorded (re-sent on reconnect)
             with self.lock:
                 self._events.appendleft({
                     "ts": datetime.now().strftime("%H:%M:%S"),
@@ -213,14 +259,8 @@ class GeneratorState:
             self.update("lastEvent", label)
             if ticks:
                 self.update("lastEventTime", ticks)
-            sink = self._event_sink
-            if sink is not None:
-                try:
-                    sink(now, code, label, when.isoformat(sep=" ") if when else "")
-                except Exception as e:
-                    print(f"[state] event sink failed: {e}", flush=True)
         self._emit_change(now, rid, "controllerEvent", vlen,
-                          ",".join(str(c) for c, _ in records), val.hex())
+                          ",".join(str(r[0]) for r in records), val.hex())
         return True
 
     def _ingest_active_conditions(self, rid, vlen, val):
@@ -228,7 +268,11 @@ class GeneratorState:
         records = parse_event_records(val)
         if not records and val != b"\x00\x00\x00\x00":
             return False
-        codes = ",".join(str(c) for c in sorted(c for c, _ in records)) or "none"
+        if len(records) > EVENT_HISTORY_MIN and sum(1 for r in records if r[1]) > len(records) // 2:
+            self._import_event_history(records)       # the history can arrive under this id
+            self._emit_change(time.time(), rid, "controllerEventHistory", vlen, len(records), "")
+            return True
+        codes = ",".join(str(c) for c in sorted(r[0] for r in records)) or "none"
         self.update("activeConditionCodes", codes)
         self._emit_change(time.time(), rid, "activeConditions", vlen, codes, val.hex())
         return True
@@ -358,7 +402,7 @@ class GeneratorState:
         return pos
 
     def _generator_state(self, now):
-        """(state, reason): standby / exercise / running / unknown.
+        """(state, reason): standby / exercise / running / off / unknown.
 
         Never a default. "standby" is only reported once the link has been
         live for standby_settle_s with no engine activity: the RDC reports
@@ -371,14 +415,21 @@ class GeneratorState:
         util_v = self.values.get("utilityVoltageV")
         pos = self._ats_position(now)
         sources = self.values.get("atsSourcesAvailable")
+        code = self.values.get("generatorStatusCode")
+        code_current = code is not None and (
+            rpm is None or rpm <= 100
+            or self.value_timestamps.get("generatorStatusCode", 0) >= self.value_timestamps.get("engineSpeedRpm", 0))
         if running:
-            exercising = EXERCISE_ACTIVE_CONDITION in str(self.values.get("activeConditionCodes", "")).split(",")
+            active = {c for c in str(self.values.get("activeConditionCodes", "")).split(",") if c.isdigit()}
+            exercising = bool(active & {str(c) for c in EXERCISE_START_EVENTS}) or code in GENSET_EXERCISE_STATES
             if pos == ATS_ON_GENERATOR:
                 if exercising:
                     return "exercise", f"loaded exercise: engine at {rpm} RPM, transfer switch on generator"
                 return "running", f"engine at {rpm} RPM, transfer switch on generator"
             if pos == ATS_ON_UTILITY:
                 return "exercise", f"engine at {rpm} RPM, transfer switch on utility"
+            if code in GENSET_EXERCISE_STATES:
+                return "exercise", f"controller reports {genset_state_label(code).lower()}, engine at {rpm} RPM"
             if util_v is None:
                 return "unknown", f"engine running at {rpm} RPM, utility voltage not reported yet"
             if util_v < 10:
@@ -386,6 +437,15 @@ class GeneratorState:
             if util_v > 100:
                 return "exercise", f"engine at {rpm} RPM, utility present ({util_v} V)"
             return "unknown", f"engine at {rpm} RPM, utility voltage low ({util_v} V)"
+        if code_current and code in (GENSET_STATE_STANDBY, GENSET_STATE_OFF):
+            # The controller's own state: last reported and (it only reports
+            # changes) still current.
+            note = _fmt_age(now - self.value_timestamps.get("generatorStatusCode", now))
+            if "generatorStatusCode" in self._restored:
+                note += ", before the last restart"
+            if code == GENSET_STATE_OFF:
+                return "off", f"controller reports Off (last reported {note} ago)"
+            return "standby", f"controller reports Standby (last reported {note} ago)"
         if sources is not None and not (sources & SOURCE_GENERATOR) and (
                 rpm is None or rpm <= 100
                 or self.value_timestamps.get("atsSourcesAvailable", 0) >= self.value_timestamps.get("engineSpeedRpm", 0)):

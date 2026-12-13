@@ -297,7 +297,7 @@ def test_generator_state_is_published_as_enum_with_reason(fresh_state, isolated_
     msgs = [(t, p) for t, p, _q, _r in client.published]
     disc = json.loads(next(p for t, p in msgs if t.endswith("generatorState/config")))
     assert disc["name"] == "Generator State" and disc["device_class"] == "enum"
-    assert disc["options"] == ["standby", "exercise", "running", "unknown"]
+    assert disc["options"] == ["standby", "exercise", "running", "off", "unknown"]
     states = [p for t, p in msgs if t == disc["state_topic"]]
     assert states == ["unknown", "standby"]
     attrs = [json.loads(p) for t, p in msgs if t == disc["json_attributes_topic"]]

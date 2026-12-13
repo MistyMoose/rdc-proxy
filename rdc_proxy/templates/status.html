@@ -1446,6 +1446,7 @@ async function poll() {
     if (gs === 'standby') { pill.className = 'mode-standby'; pill.textContent = 'STANDBY'; }
     else if (gs === 'exercise') { pill.className = 'mode-exercise'; pill.textContent = 'EXERCISE'; }
     else if (gs === 'running') { pill.className = 'mode-running'; pill.textContent = 'RUNNING'; }
+    else if (gs === 'off') { pill.className = 'mode-running'; pill.textContent = 'OFF'; }
     else { pill.className = 'mode-waiting'; pill.textContent = 'UNKNOWN'; }
     pill.title = d.generator_state_reason || '';
 

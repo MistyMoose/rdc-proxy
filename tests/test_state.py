@@ -180,8 +180,9 @@ def test_snapshot_exposes_visibility_for_current_mode(fresh_state, isolated_cfg)
     snap = fresh_state.snapshot()
     # standby hides engine-gated fields by default
     assert snap["visibility"].get("engineSpeedRpm") is False
-    # exercise/running defaults not in standby dict → absent here
-    assert "totalRuntimeHours" in snap["visibility"]
+    assert snap["visibility"].get("generatorVoltageV") is False
+    # engine run hours are meaningful in standby now, so not hidden
+    assert "totalRuntimeHours" not in snap["visibility"]
 
 
 def test_snapshot_visibility_switches_with_mode(fresh_state, isolated_cfg):
@@ -373,7 +374,9 @@ def test_missing_or_corrupt_values_file_is_harmless(fresh_state, isolated_cfg):
     assert load_values(isolated_cfg, fresh_state) == 0
     open(values_path(isolated_cfg), "w").write("not json")
     assert load_values(isolated_cfg, fresh_state) == 0
-    open(values_path(isolated_cfg), "w").write('{"values": {"x": "bad", "y": [1, "nope"], "z": [[1], 5]}}')
+    open(values_path(isolated_cfg), "w").write('{"values": {"utilityVoltageV": [248.3, 5]}}')   # no schema: old version
+    assert load_values(isolated_cfg, fresh_state) == 0 and fresh_state.snapshot()["values"] == {}
+    open(values_path(isolated_cfg), "w").write('{"schema": 2, "values": {"x": "bad", "y": [1, "nope"], "z": [[1], 5]}}')
     assert load_values(isolated_cfg, fresh_state) == 0 and fresh_state.snapshot()["values"] == {}
 
 
@@ -532,14 +535,103 @@ def test_stale_switch_position_is_dropped_when_newer_readings_contradict_it(fres
 def test_new_parameters_decode(fresh_state):
     fresh_state.ingest_buffer(_frame([
         (0x0961, struct.pack("<i", 3)), (0x044D, struct.pack("<i", 3600)), (0x3750, struct.pack("<i", 1)),
-        (0x05BF, struct.pack("<i", 17)), (0x0656, struct.pack("<i", 318)), (0x0A4A, struct.pack("<i", 2441)),
-        (0x0608, struct.pack("<q", 17264160)),
+        (0x05BF, struct.pack("<i", 17)), (0x0656, struct.pack("<i", 318)), (0x0661, struct.pack("<i", 9998)),
+        (0x0A4A, struct.pack("<i", 2441)), (0x0608, struct.pack("<q", 17264160)),
+        (0x05F2, struct.pack("<i", 1378)), (0x05E6, struct.pack("<i", 87)), (0x06A8, struct.pack("<i", 260)),
     ]))
     v = fresh_state.values
     assert (v["atsSourcesAvailable"], v["engineTargetSpeedRpm"], v["engineRunningOutput"]) == (3, 3600, 1)
-    assert v["generatorStatusCode"] == 17 and v["governorPositionPct"] == 31.8
+    assert v["generatorStatusCode"] == 17 and v["gensetState"] == "Unloaded full-speed exercise"
+    assert v["engineHeadTempF"] == 318 and v["governorPct"] == 99.98
     assert v["atsGeneratorVoltageV"] == 244.1 and v["maintenanceDueInS"] == 17264160
+    assert v["maintenanceDueInHours"] == 137.8 and v["engineStartCount"] == 87 and v["gensetPowerRatingKw"] == 26.0
     assert fresh_state.get_unmapped() == []
+
+
+def test_runtime_counters_are_the_right_way_round(fresh_state):
+    # Upstream had these two swapped. On the logged 26RCA: 35.6 h total,
+    # 12.4 h since maintenance, 137.6 h until the next (a 150 h interval).
+    fresh_state.ingest_buffer(_frame([(0x05E2, struct.pack("<i", 356)), (0x05F6, struct.pack("<i", 124))]))
+    assert fresh_state.values["totalRuntimeHours"] == 35.6 and fresh_state.values["maintHoursSinceLast"] == 12.4
+
+
+def test_head_temperature_sentinels_are_ignored(fresh_state):
+    for raw in (1020, 318, -20):                                       # bogus start sample, real, idle sentinel
+        fresh_state.ingest_buffer(_frame([(0x0656, struct.pack("<i", raw))]))
+    assert fresh_state.values["engineHeadTempF"] == 318
+
+
+# ── Stream reassembly ────────────────────────────────────────────────────
+
+def test_frame_split_across_reads_is_reassembled(fresh_state):
+    data = _frame([(0x044C, struct.pack("<i", 3600))]) + _frame([(0x0453, struct.pack("<i", 133))])
+    for i in range(0, len(data), 7):                                   # arrive 7 bytes at a time
+        fresh_state.ingest_buffer(data[i:i + 7])
+    assert fresh_state.values["engineSpeedRpm"] == 3600 and fresh_state.values["batteryVoltageV"] == 13.3
+
+
+def test_large_frame_is_parsed(fresh_state):
+    # A session-start dump can hold a record of tens of kilobytes.
+    big = bytes(40000)
+    data = _frame([(0x7777, big), (0x044C, struct.pack("<i", 3600))])
+    for i in range(0, len(data), 8192):
+        fresh_state.ingest_buffer(data[i:i + 8192])
+    assert fresh_state.values["engineSpeedRpm"] == 3600
+    assert fresh_state.get_unmapped()[0]["vlen"] == 40000
+
+
+def test_garbage_between_frames_is_skipped_and_new_connection_resets(fresh_state):
+    good = _frame([(0x044C, struct.pack("<i", 1800))])
+    fresh_state.ingest_buffer(b"\x99" * 37 + good)
+    assert fresh_state.values["engineSpeedRpm"] == 1800
+    fresh_state.rdc_connected = True
+    fresh_state.ingest_buffer(good[:10])                               # connection drops mid-frame
+    fresh_state.rdc_connected = False
+    fresh_state.rdc_connected = True                                   # new connection: fresh buffer
+    fresh_state.ingest_buffer(_frame([(0x044C, struct.pack("<i", 3600))]))
+    assert fresh_state.values["engineSpeedRpm"] == 3600
+
+
+def test_stalled_partial_frame_does_not_block_the_stream(fresh_state, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(state_mod.time, "time", lambda: now[0])
+    fake = struct.pack("<IHHI", 5000, 2, 1, 0)                         # header promising 5000 bytes that never come
+    fresh_state.ingest_buffer(fake)
+    good = _frame([(0x044C, struct.pack("<i", 3600))])
+    now[0] += 5
+    fresh_state.ingest_buffer(good)
+    assert "engineSpeedRpm" not in fresh_state.values                  # still waiting for the "frame"
+    now[0] += 31
+    fresh_state.ingest_buffer(good)
+    assert fresh_state.values["engineSpeedRpm"] == 3600
+
+
+# ── Genset state (0x05BF) ────────────────────────────────────────────────
+
+def test_controller_standby_and_off_states(fresh_state, isolated_cfg):
+    _live_for(fresh_state, 5)
+    fresh_state.ingest_buffer(_frame([(0x05BF, struct.pack("<i", 15))]))
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "standby" and "controller reports Standby" in snap["generator_state_reason"]
+    fresh_state.ingest_buffer(_frame([(0x05BF, struct.pack("<i", 0))]))
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "off" and fresh_state.values["gensetState"] == "Off"
+
+
+def test_controller_exercise_state_decides_when_the_switch_is_unknown(fresh_state, isolated_cfg):
+    _live_for(fresh_state, 300)
+    fresh_state.update("engineSpeedRpm", 3600)
+    fresh_state.ingest_buffer(_frame([(0x05BF, struct.pack("<i", 17))]))
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "exercise" and "unloaded full-speed exercise" in snap["generator_state_reason"]
+
+
+def test_stale_standby_state_loses_to_a_fresh_engine_speed(fresh_state, isolated_cfg):
+    _live_for(fresh_state, 300)
+    fresh_state.update("utilityVoltageV", 0.0)
+    fresh_state.ingest_buffer(_frame([(0x05BF, struct.pack("<i", 15))]))
+    fresh_state.update("engineSpeedRpm", 3600)
+    assert fresh_state.snapshot()["generator_state"] == "running"
 
 
 # ── Controller events (0x2715) and active conditions (0x2714) ────────────
@@ -554,7 +646,7 @@ def test_controller_event_is_decoded_with_its_own_time(fresh_state, isolated_cfg
     fresh_state.ingest_buffer(_frame([(0x2715, bytes.fromhex(EVENT_125_HEX))]))
     v = fresh_state.values
     assert v["lastEventCode"] == 125 and v["lastEvent"] == "Engine start"
-    assert seen == [(125, "Engine start", "2026-12-13 15:05:01.250000")] or seen[0][2].startswith("2026-12-13 15:05:01")
+    assert seen[0][:2] == (125, "Engine start") and seen[0][2].startswith("2026-12-13 15:05:01")
     assert any("Engine start" in e["msg"] and "15:05:01" in e["msg"] for e in fresh_state.snapshot()["events"])
     assert fresh_state.get_unmapped() == []
 
@@ -570,6 +662,43 @@ def test_malformed_event_value_falls_back_to_unmapped(fresh_state):
     fresh_state.ingest_buffer(_frame([(0x2715, b"\x01\x00\x00\x00garbage")]))
     assert "lastEventCode" not in fresh_state.values
     assert fresh_state.get_unmapped()[0]["id"] == "0x2715"
+
+
+def _event(code, ticks, subtype=31, param=0):
+    e = bytearray(50)
+    struct.pack_into("<Hq", e, 0, code, ticks)
+    struct.pack_into("<I", e, 28, subtype)
+    struct.pack_into("<H", e, 32, param)
+    return bytes(e)
+
+
+def test_threshold_event_names_the_parameter(fresh_state):
+    rec = struct.pack("<I", 1) + _event(1, 639327711012500000, subtype=28, param=0x09E6)
+    fresh_state.ingest_buffer(_frame([(0x2715, rec)]))
+    assert fresh_state.values["lastEvent"] == "Threshold: utilityVoltageV dropped"
+
+
+def test_event_history_dump_is_imported_once(fresh_state, isolated_cfg):
+    from rdc_proxy.persist import events_path, start_event_log
+    start_event_log(isolated_cfg, fresh_state)
+    base = 639327000000000000
+    codes = [125, 165, 164, 126] * 10                                  # 40 entries
+    hist = struct.pack("<I", len(codes)) + b"".join(_event(c, base + i * 10_000_000) for i, c in enumerate(codes))
+    fresh_state.ingest_buffer(_frame([(0x2715, hist)]))
+    lines = open(events_path(isolated_cfg)).read().splitlines()
+    assert len(lines) == 1 + 40 and lines[1].endswith(",125,Engine start") and "Transfer to generator" in lines[2]
+    assert fresh_state.values["lastEvent"] == "Engine stop"            # the newest entry
+    assert sum("Controller:" in e["msg"] for e in fresh_state.snapshot()["events"]) == 0
+    assert any("history received: 40 entries (40 new)" in e["msg"] for e in fresh_state.snapshot()["events"])
+
+    fresh_state.ingest_buffer(_frame([(0x2714, hist)]))                # re-sent at the next connection
+    assert len(open(events_path(isolated_cfg)).read().splitlines()) == 1 + 40
+    assert any("(0 new)" in e["msg"] for e in fresh_state.snapshot()["events"])
+
+    again = GeneratorState()                                           # after a restart: file is the memory
+    start_event_log(isolated_cfg, again)
+    again.ingest_buffer(_frame([(0x2715, hist + b"")]))
+    assert len(open(events_path(isolated_cfg)).read().splitlines()) == 1 + 40
 
 
 def test_unknown_event_code_gets_a_neutral_label(fresh_state):

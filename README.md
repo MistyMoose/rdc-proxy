@@ -45,40 +45,43 @@ Changes from upstream:
   `running` / `unknown`) with the reason as an attribute. They
   are re-evaluated every 5 seconds, so it turns `unknown` when readings go
   stale or the RDC disconnects.
-- **Transfer switch decoded.** `0x0960` is the transfer-switch position
-  (1 utility, 2 generator) and `0x0961` the sources available (bit 0 utility,
-  bit 1 generator), per the parameter labels in Caspian's playback view and a
-  logged exercise on a 26RCA. Upstream had `0x0960` as "engineState". Power
-  source now comes from the switch position when it has been reported and
-  nothing newer contradicts it; generator state uses it to tell a loaded
-  exercise or an outage (on generator) from an unloaded exercise (on
-  utility), and reports standby when the controller says the generator is
-  not a live source.
-- **More parameters decoded** (26RCA, RDC2 firmware 4.0.3, from a logged
-  unloaded exercise, plus labels seen in Caspian): target engine speed
-  `0x044D`, engine-running output `0x3750`, genset state code `0x05BF`,
-  exercise mode `0x0E12`, low-oil-pressure switch `0x0463`, local mode
-  `0x06AF`, seconds until next maintenance `0x0608`, and two unconfirmed
-  readings (governor position `0x0656`, engine start count `0x05E6`).
-  `0x0A4A`/`0x0A50` are renamed from generatorVoltageV_3/_4 to
-  atsGeneratorVoltageV(_B): the generator voltage measured at the transfer
-  switch. The secondary engine speed `0x0663` is no longer published (it
-  never returns to zero); retired MQTT entities are removed automatically.
-- **Controller events.** `0x2715` (the event that just happened, with the
-  controller's own timestamp) and `0x2714` (the currently active condition
-  codes) are decoded. Events appear in the dashboard's Events panel, as
-  "Last Event" / "Last Event Time" sensors, and in `<config_dir>/events.csv`
-  (download at `/events.csv`): a run history that does not depend on the
-  cloud. Labels exist for codes 170/173 (exercise started/ended) and 125/126
-  (engine start/stopped), inferred from one logged exercise; other codes show
-  as "Event N". The connect dump carries no event history.
+- **Stream reassembly.** Upstream parsed each TCP read by itself and rejected
+  frames over 4096 bytes, so a frame split across two reads, and the large
+  session-start dump, were silently dropped. Bytes are now buffered until a
+  whole frame is present (frames up to 4 MB).
+- **Parameter names from the published dictionary.** The map follows the
+  labelled list in
+  [rdc-protocol-research issue #2](https://github.com/andrewroydshayes/rdc-protocol-research/issues/2)
+  (gorlinj) and the findings in
+  [issue #1](https://github.com/andrewroydshayes/rdc-protocol-research/issues/1)
+  (M1K3SD1), checked against a logged exercise on a 26RCA (firmware 4.0.3):
+  - `0x0960` is the transfer-switch position (1 utility, 2 generator) and
+    `0x0961` the sources available (bit 0 utility, bit 1 generator); upstream
+    had `0x0960` as "engineState".
+  - `0x05E2` is engine total run hours and `0x05F6` run hours since
+    maintenance; upstream had them swapped.
+  - `0x05BF` is the genset state (Off, Cranking, Running, Stopping, Standby,
+    exercise variants), published as "Genset State".
+  - Also: target speed, head temperature and governor % (air-cooled units),
+    engine starts, run hours until maintenance, maintenance period, exercise
+    interval/duration/mode, power rating, low-oil-pressure switch, and the
+    full AC power block (per phase and total) for units with current sensing.
+  - `0x0A4A`/`0x0A50` are the generator ("source 2") voltage at the transfer
+    switch; `0x0663` is not published (it sticks at the last running speed).
+- **Power source and generator state use the controller's own word**: the
+  switch position for power source, and the genset state for Standby / Off /
+  exercise, when reported and not contradicted by something newer. "Off" is a
+  generator state of its own.
+- **Controller events and history.** `0x2715` (events as they happen) and
+  `0x2714` (active conditions) are decoded with the layout from issue #1,
+  including threshold events that name the parameter that tripped. The whole
+  event history the controller sends at session start is imported into
+  `<config_dir>/events.csv` (served at `/events.csv`), skipping entries
+  already recorded. Live events also appear in the dashboard and as
+  "Last Event" sensors.
 - **Controller dates** (last/next maintenance, next exercise) are published
   as timestamps. Set `controller_timezone` (e.g. `"America/New_York"`) if
   this host's timezone differs from the controller's.
-- **AC power telemetry** (load W and %, current, power factor, apparent and
-  reactive power) and two identity strings, with mappings taken from
-  [dgrnbrg/rdc-proxy](https://github.com/dgrnbrg/rdc-proxy). Caspian's view of
-  a 26RCA under load agrees on true power, percent of rated and current.
 - **Parameter change log.** With `"param_log": true`, every value change
   (mapped or not) is appended to `<config_dir>/param-log.csv`, rotated once at
   `param_log_max_mb` (default 20), downloadable at `/param-log.csv`.

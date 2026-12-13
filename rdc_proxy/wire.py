@@ -6,76 +6,104 @@ any module without side effects.
 
 import struct
 
+# Names follow the labelled parameter list posted in
+# andrewroydshayes/rdc-protocol-research issue #2 (gorlinj) and the findings in
+# issue #1 (M1K3SD1), checked against a logged exercise on a 26RCA (fw 4.0.3)
+# and Caspian's parameter view. Field names kept from upstream where they
+# were right, so existing dashboards and entities carry on.
 PARAM_MAP = {
+    # ── Engine metering ──
     0x044C: ("engineSpeedRpm",        "raw",   "RPM"),
-    0x0663: ("engineSpeedRpm_2",      "raw",   "RPM"),
-    0x054E: ("engineFrequencyHz",     "div10", "Hz"),
-    0x0A62: ("engineFrequencyHz_2",   "div10", "Hz"),
-    0x0536: ("generatorVoltageV",     "div10", "V"),
-    0x053C: ("generatorVoltageV_2",   "div10", "V"),
-    # Generator-side voltage as measured at the transfer switch: moves in the
-    # same coarse steps as utility voltage and is 0 when the engine is off.
-    # (Upstream called these generatorVoltageV_3/_4.)
-    0x0A4A: ("atsGeneratorVoltageV",   "div10", "V"),
-    0x0A50: ("atsGeneratorVoltageV_B", "div10", "V"),
-    0x09E6: ("utilityVoltageV",       "div10", "V"),
-    0x09EC: ("utilityVoltageV_B",     "div10", "V"),
-    0x09FE: ("utilityFrequencyHz",    "div10", "Hz"),
+    0x044D: ("engineTargetSpeedRpm",  "raw",   "RPM"),   # 3600 from start to stop, else 0
+    0x044E: ("engineOilPressureKpa",  "raw",   "kPa"),   # always 0 on air-cooled units
+    0x044F: ("engineCoolantTempC",    "raw",   "C"),     # always 0 on air-cooled units
     0x0453: ("batteryVoltageV",       "div10", "V"),
     0x045B: ("lubeOilTempC",          "raw",   "C"),
     0x045D: ("controllerTempC",       "raw",   "C"),
-    0x05E0: ("totalOperationHours",   "div10", "h"),
-    0x05F4: ("totalOperationHours_2", "div10", "h"),
-    0x05F6: ("totalRuntimeHours",     "div10", "h"),
-    0x05E2: ("maintHoursSinceLast",   "div10", "h"),
-    0x05DC: ("timestamp",             "raw",   ""),
-    0x058D: ("serialNumber",          "str",   ""),
-    0x0597: ("controllerHardwareVersion", "str", ""),    # e.g. "GC118668-1" (from dgrnbrg/rdc-proxy)
-    0x05AD: ("engineModel",           "str",   ""),      # e.g. "CH-1006"
-    0x05A3: ("modelCode",             "str",   ""),
-    # Controller dates, as .NET ticks in the controller's local time.
-    0x05EC: ("lastMaintenanceTime",   "raw",   ""),
-    0x0602: ("nextMaintenanceTime",   "raw",   ""),
-    0x0E14: ("nextExerciseTime",      "raw",   ""),
-    # AC power telemetry, mappings taken from dgrnbrg/rdc-proxy. Caspian's
-    # parameter view of a 26RCA in a loaded exercise agrees on 0x0533 (true W,
-    # /10), 0x0535 (% rated) and 0x054C (average amps, /10). An unloaded
-    # exercise never reports them.
-    0x052D: ("generatorLoadW",              "div10", "W"),
-    0x0533: ("generatorLoadW_2",            "div10", "W"),
+    0x0463: ("lowOilPressureSwitch",  "raw",   ""),
+    0x0469: ("engineCompartmentTempC", "raw",  "C"),
+    # Air-cooled firmware reuses three "personality" slots for live values:
+    0x0656: ("engineHeadTempF",       "raw",   "F"),     # -20 when idle; one bogus ~1020 at each start
+    0x0661: ("governorPct",           "div100", "%"),
+    0x0663: ("engineSpeedRpm_2",      "raw",   "RPM"),   # sticks at the last running speed
+    # ── Generator metering (zero on units without current transformers) ──
+    0x0519: ("generatorPowerFactorL1",      "raw",   "%"),
+    0x051C: ("generatorPowerFactor",        "raw",   "%"),
+    0x051D: ("generatorApparentPowerL1VA",  "div10", "VA"),
+    0x0523: ("generatorApparentPowerVA",    "div10", "VA"),
+    0x0525: ("generatorReactivePowerL1VAR", "div10", "VAR"),
+    0x052B: ("generatorReactivePowerVAR",   "div10", "VAR"),
+    0x052D: ("generatorLoadL1W",            "div10", "W"),
+    0x0533: ("generatorLoadW",              "div10", "W"),   # true total power
     0x0535: ("generatorLoadPercent",        "raw",   "%"),
-    0x054C: ("generatorCurrentA",           "div10", "A"),
-    0x0519: ("generatorPowerFactor",        "raw",   "%"),
-    0x051D: ("generatorApparentPowerVA",    "div10", "VA"),
-    0x0523: ("generatorApparentPowerVA_2",  "div10", "VA"),
-    0x0525: ("generatorReactivePowerVAR",   "div10", "VAR"),
-    0x052B: ("generatorReactivePowerVAR_2", "div10", "VAR"),
-    # Transfer switch. Upstream called 0x0960 "engineState" (1 standby,
-    # 2 running) from outage captures; Caspian's parameter view labels it
-    # "ATS Pos" (2 = Generator) and 0x0961 "ATS Src" (3 = Source 1 + Source 2).
-    # A logged unloaded exercise on a 26RCA agrees: 0x0961 went 1 -> 3 when
-    # generator output came up and back to 1 when it dropped, and 0x0960
-    # never changed.
-    0x0960: ("atsPosition",           "raw",   ""),      # 1 utility, 2 generator
+    0x0536: ("generatorVoltageV",     "div10", "V"),     # L1-L2
+    0x053C: ("generatorVoltageV_2",   "div10", "V"),     # average line to line
+    0x054C: ("generatorCurrentA",     "div10", "A"),     # average
+    0x054E: ("engineFrequencyHz",     "div10", "Hz"),    # generator frequency
+    # ── Genset info ──
+    0x058D: ("serialNumber",          "str",   ""),
+    0x0597: ("alternatorPartNumber",  "str",   ""),
+    0x05A1: ("controllerSerialNumber", "str",  ""),
+    0x05A3: ("modelCode",             "str",   ""),      # engine part number
+    0x05AD: ("engineModel",           "str",   ""),
+    0x05B1: ("engineSerialNumber",    "str",   ""),
+    0x05BF: ("generatorStatusCode",   "raw",   ""),      # genset state, see GENSET_STATES
+    # ── Run time ── (0x05E2/0x05F6 were swapped upstream; on this unit total
+    # 35.6 h vs 12.4 h since maintenance, and 0x05F6 + 0x05F2 = the 150 h interval)
+    0x05DC: ("timestamp",             "raw",   ""),      # controller clock, ~1 Hz
+    0x05E0: ("totalOperationHours",   "div10", "h"),     # controller powered-on hours
+    0x05E2: ("totalRuntimeHours",     "div10", "h"),     # engine total run time
+    0x05E4: ("totalLoadedRuntimeHours", "div10", "h"),
+    0x05E6: ("engineStartCount",      "raw",   ""),
+    0x05EC: ("lastMaintenanceTime",   "raw",   ""),
+    0x05F2: ("maintenanceDueInHours", "div10", "h"),     # engine run time until maintenance
+    0x05F4: ("totalOperationHours_2", "div10", "h"),
+    0x05F6: ("maintHoursSinceLast",   "div10", "h"),
+    0x0602: ("nextMaintenanceTime",   "raw",   ""),
+    0x0606: ("maintenancePeriodDays", "raw",   "d"),
+    0x0608: ("maintenanceDueInS",     "raw",   "s"),
+    0x06A8: ("gensetPowerRatingKw",   "div10", "kW"),
+    0x06AF: ("localStartMode",        "raw",   ""),
+    # ── Transfer switch ── (upstream called 0x0960 "engineState")
+    0x0960: ("atsPosition",           "raw",   ""),      # contactor position: 1 utility, 2 generator
     0x0961: ("atsSourcesAvailable",   "raw",   ""),      # bit 0 utility, bit 1 generator
-    0x0E12: ("exerciseMode",          "raw",   ""),      # 3 loaded full speed (per Caspian)
-    0x0463: ("lowOilPressureSwitch",  "raw",   ""),      # per Caspian ("LOP Sw")
-    0x06AF: ("localMode",             "raw",   ""),      # per Caspian ("Local Mode")
-    0x044D: ("engineTargetSpeedRpm",  "raw",   "RPM"),   # 3600 from start to stop, else 0
-    0x3750: ("engineRunningOutput",   "raw",   ""),      # 1 while the engine runs
-    0x05BF: ("generatorStatusCode",   "raw",   ""),      # "Genset State": 1 start, 17 unloaded run, 11 loaded exercise, 4/6 stopping, 15 idle
-    0x0608: ("maintenanceDueInS",     "raw",   "s"),     # counts down to the next-maintenance date
-    # Unconfirmed readings of what was observed:
-    0x0656: ("governorPositionPct",   "div10", "%"),     # ~102 at crank, 31-34 running, -2 at stop
-    0x05E6: ("engineStartCount",      "raw",   ""),      # reported once, shortly after start
-    0x0A92: ("atsPosition_2",         "raw",   ""),      # mirror of 0x0960
-    0x378C: ("loadShed_HVAC_A",       "raw",   ""),
+    0x0A92: ("atsPosition_2",         "raw",   ""),
+    0x09E6: ("utilityVoltageV",       "div10", "V"),     # source 1, L1-L2
+    0x09EC: ("utilityVoltageV_B",     "div10", "V"),     # source 1, average
+    0x09FE: ("utilityFrequencyHz",    "div10", "Hz"),
+    0x0A4A: ("atsGeneratorVoltageV",   "div10", "V"),    # source 2, L1-L2
+    0x0A50: ("atsGeneratorVoltageV_B", "div10", "V"),    # source 2, average
+    0x0A62: ("engineFrequencyHz_2",   "div10", "Hz"),    # source 2 frequency
+    # ── Exercise ──
+    0x0E10: ("exerciseInterval",      "raw",   ""),      # 5 weekly, 6 bi-weekly
+    0x0E11: ("exerciseDurationMin",   "raw",   "min"),
+    0x0E12: ("exerciseMode",          "raw",   ""),      # 0 off, 1 unloaded full speed, 2 unloaded, 3 loaded full speed
+    0x0E14: ("nextExerciseTime",      "raw",   ""),
+    # ── Digital outputs ──
+    0x3750: ("engineRunningOutput",   "raw",   ""),      # output B1 on this unit: 1 while the engine runs
+    0x378C: ("loadShed_HVAC_A",       "raw",   ""),      # outputs B7-B12: 1 = circuit shed
     0x3796: ("loadShed_HVAC_B",       "raw",   ""),
     0x37A0: ("loadShed_Load_A",       "raw",   ""),
     0x37AA: ("loadShed_Load_B",       "raw",   ""),
     0x37B4: ("loadShed_Load_C",       "raw",   ""),
     0x37BE: ("loadShed_Load_D",       "raw",   ""),
 }
+
+# Genset state (0x05BF). 0-18 from issue #1 (20RCAL, fw 3.4.5); 17 seen here
+# on fw 4.0.3 during an unloaded full-speed exercise; 11 in Caspian during a
+# loaded one. The value is a speed/phase, not a reason for running.
+GENSET_STATES = {
+    0: "Off", 1: "Cranking", 4: "Running", 5: "Running to stop", 6: "Stopping",
+    7: "Crank on", 10: "Variable-speed exercise", 11: "Loaded exercise",
+    15: "Standby", 17: "Unloaded full-speed exercise", 18: "Full-speed diagnostics",
+}
+GENSET_STATE_OFF = 0
+GENSET_STATE_STANDBY = 15
+GENSET_EXERCISE_STATES = {10, 11, 17, 18}
+
+
+def genset_state_label(code):
+    return GENSET_STATES.get(code, f"State {code}")
 
 
 def decode_value(raw_bytes, vlen, transform):
@@ -89,7 +117,78 @@ def decode_value(raw_bytes, vlen, transform):
         return None
     if transform == "div10":
         return round(raw / 10.0, 2)
+    if transform == "div100":
+        return round(raw / 100.0, 2)
     return raw
+
+
+# The session-start dump can carry the whole event history in one record
+# (tens of kilobytes), so frames are far larger than the few hundred bytes of
+# steady-state telemetry.
+MAX_FRAME_LEN = 4 * 1024 * 1024
+
+
+def _frame_records(body, count):
+    """Records of one frame body, or None if it does not parse exactly."""
+    off, recs = 0, []
+    for _ in range(count):
+        if off + 8 > len(body):
+            return None
+        rid = struct.unpack_from("<H", body, off)[0]
+        vlen = struct.unpack_from("<I", body, off + 4)[0]
+        if off + 8 + vlen + 2 > len(body):
+            return None
+        recs.append((rid, vlen, bytes(body[off + 8: off + 8 + vlen])))
+        off += 8 + vlen + 2
+    return recs if off == len(body) else None
+
+
+class StreamParser:
+    """Reassembles TLV frames from a TCP byte stream.
+
+    Data arrives in arbitrary chunks: a frame can straddle two reads, and the
+    session-start dump is much larger than one read. Bytes are buffered until
+    a whole frame is present. If a would-be frame stays incomplete for
+    STALL_S it is treated as a false header and skipped.
+    """
+
+    STALL_S = 30
+
+    def __init__(self):
+        self.buf = bytearray()
+        self._partial_since = None
+
+    def reset(self):
+        self.buf.clear()
+        self._partial_since = None
+
+    def feed(self, data, now=0.0):
+        self.buf += data
+        buf, out, i, n = self.buf, [], 0, len(self.buf)
+        while n - i >= 12:
+            lf = struct.unpack_from("<I", buf, i)[0]
+            ver = struct.unpack_from("<H", buf, i + 4)[0]
+            if ver != 2 or lf < 14 or lf > MAX_FRAME_LEN:
+                i += 1
+                continue
+            if i + lf > n:
+                if self._partial_since is None:
+                    self._partial_since = now
+                elif now - self._partial_since > self.STALL_S:
+                    self._partial_since = None
+                    i += 1
+                    continue
+                break
+            count = struct.unpack_from("<H", buf, i + 6)[0]
+            recs = _frame_records(memoryview(buf)[i + 12: i + lf], count)
+            if recs is None:
+                i += 1
+                continue
+            out.extend(recs)
+            i += lf
+            self._partial_since = None
+        del buf[:i]
+        return out
 
 
 def iter_tlv_records(buf):
@@ -103,7 +202,7 @@ def iter_tlv_records(buf):
     while i + 12 <= N:
         lf = struct.unpack_from("<I", buf, i)[0]
         ver = struct.unpack_from("<H", buf, i + 4)[0]
-        if ver != 2 or lf < 14 or lf > 4096 or i + lf > N:
+        if ver != 2 or lf < 14 or lf > MAX_FRAME_LEN or i + lf > N:
             i += 1
             continue
         count = struct.unpack_from("<H", buf, i + 6)[0]
@@ -155,40 +254,54 @@ def describe_raw(val, vlen):
 
 
 # ── Controller events ──────────────────────────────────────────────────────
-# 0x2715 carries the event(s) that just happened; 0x2714 lists the conditions
-# currently active. Both are a u32 count followed by 50-byte records that
-# start with a u16 code; event records also hold a timestamp (.NET ticks,
-# controller local time) at record offset 2. Neither is part of the connect
-# dump: they are only sent when something happens.
+# 0x2715 carries the event(s) that just happened and 0x2714 the conditions
+# currently active; at session start the controller also sends its whole
+# event history in one such record. Layout worked out by M1K3SD1
+# (rdc-protocol-research issue #1): a u32 count, then 50-byte entries:
+#   0  u16 event code          2  u64 timestamp (.NET ticks, controller local)
+#   28 u32 sub-type (28 value dropped, 29 value rose, 31 plain state event)
+#   32 u16 related parameter id (0 if none)
 EVENT_PARAM = 0x2715
 ACTIVE_CONDITIONS_PARAM = 0x2714
 EVENT_RECORD_LEN = 50
+EVENT_HISTORY_MIN = 16        # more entries than this with timestamps = history dump
 
-# Labels inferred from the timing of one unloaded exercise on a 26RCA; the
-# cloud's "last run" time equals the timestamp of event 125.
 EVENT_LABELS = {
-    170: "Exercise started",
-    173: "Exercise ended",
-    125: "Engine start",
-    126: "Engine stopped",
+    125: "Engine start",                      # 0x7D
+    126: "Engine stop",                       # 0x7E
+    134: "Settings changed",                  # 0x86
+    164: "Utility restored, transfer back",   # 0xA4
+    165: "Transfer to generator",             # 0xA5
+    170: "Exercise started",                  # seen here on a manually started exercise
+    171: "Scheduled exercise started",        # 0xAB
+    173: "Exercise complete",                 # 0xAD
 }
+EXERCISE_START_EVENTS = {170, 171}
+THRESHOLD_EVENT = 1
 
 
-def event_label(code):
+def event_label(code, subtype=None, param=None):
+    if code == THRESHOLD_EVENT and param:
+        name = PARAM_MAP.get(param, (f"0x{param:04X}",))[0]
+        how = {28: "dropped", 29: "rose"}.get(subtype, "changed")
+        return f"Threshold: {name} {how}"
     return EVENT_LABELS.get(code, f"Event {code}")
 
 
 def parse_event_records(val):
-    """[(code, ticks_or_None), ...] from a 0x2715 / 0x2714 value; [] if malformed."""
+    """[(code, ticks_or_None, subtype, param), ...] from a 0x2715 / 0x2714
+    value; [] if it is not a whole number of 50-byte entries."""
     if len(val) < 4:
         return []
     count = struct.unpack_from("<I", val, 0)[0]
-    if count > 64 or len(val) != 4 + count * EVENT_RECORD_LEN:
+    if len(val) != 4 + count * EVENT_RECORD_LEN:
         return []
     out = []
     for i in range(count):
         off = 4 + i * EVENT_RECORD_LEN
         code = struct.unpack_from("<H", val, off)[0]
         ticks = struct.unpack_from("<q", val, off + 2)[0]
-        out.append((code, ticks if ticks > 0 else None))
+        subtype = struct.unpack_from("<I", val, off + 28)[0]
+        param = struct.unpack_from("<H", val, off + 32)[0]
+        out.append((code, ticks if ticks > 0 else None, subtype, param))
     return out
