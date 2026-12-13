@@ -16,6 +16,17 @@ from rdc_proxy.config import CFG
 from rdc_proxy.wire import PARAM_MAP, decode_value, describe_raw, iter_tlv_records
 
 
+def _fmt_age(seconds):
+    seconds = max(0, int(seconds))
+    if seconds < 90:
+        return f"{seconds} s"
+    if seconds < 5400:
+        return f"{seconds // 60} min"
+    if seconds < 172800:
+        return f"{seconds // 3600} h"
+    return f"{seconds // 86400} d"
+
+
 class GeneratorState:
     """Thread-safe container for decoded telemetry, proxy state, and side channels."""
 
@@ -50,6 +61,13 @@ class GeneratorState:
         # Optional callable(ts, param_id, name, vlen, value, hex) invoked on
         # every value change, mapped or not (see paramlog).
         self._change_sink = None
+        # When any data last arrived from the RDC (mapped or not): the link's
+        # liveness signal. The RDC reports a value only when it changes, so a
+        # steady reading can go unreported for hours while the link is fine.
+        self.last_rx = 0.0
+        # Fields whose value was restored from disk and not yet reported in
+        # this run (see persist.py).
+        self._restored = set()
 
     def add_update_listener(self, fn):
         with self.lock:
@@ -67,6 +85,7 @@ class GeneratorState:
             now = time.time()
             self.values[name] = value
             self.value_timestamps[name] = now
+            self._restored.discard(name)
             self.last_update = now
 
             if name == "utilityVoltageV" and value < 10 and old and old > 100:
@@ -112,6 +131,8 @@ class GeneratorState:
             print(f"[state] change sink failed: {e}", flush=True)
 
     def ingest_buffer(self, buf):
+        if buf:
+            self.last_rx = time.time()
         for rid, vlen, val in iter_tlv_records(buf):
             meta = PARAM_MAP.get(rid)
             if meta is None:
@@ -208,32 +229,35 @@ class GeneratorState:
         return "standby"
 
     def _power_source(self, now):
-        """(source, reason): what is feeding the house, from fresh readings only.
+        """(source, reason): what is feeding the house.
 
-        Never guesses: with no generator connection or no recent utility
-        reading the answer is "unknown" rather than a default.
+        The RDC reports a value only when it changes, so the last reported
+        utility voltage stays valid for as long as the link is alive, however
+        old it is. What makes the answer "unknown" is a dead link (no
+        connection, or nothing at all received for power_source_max_age_s),
+        or never having been told the utility voltage. Never a default.
         """
-        max_age = CFG.get("power_source_max_age_s", 120)
-
-        def fresh(field):
-            ts = self.value_timestamps.get(field)
-            if ts is None or (now - ts) > max_age:
-                return None
-            return self.values.get(field)
-
+        max_silence = CFG.get("power_source_max_age_s", 120)
         if not self.rdc_connected:
             return "unknown", "generator controller not connected"
-        util_v = fresh("utilityVoltageV")
+        silence = now - self.last_rx
+        if self.last_rx <= 0 or silence > max_silence:
+            return "unknown", "no data from the controller recently"
+        util_v = self.values.get("utilityVoltageV")
         if util_v is None:
-            return "unknown", "no recent utility voltage reading"
+            return "unknown", "utility voltage not reported yet"
+        age = _fmt_age(now - self.value_timestamps.get("utilityVoltageV", now))
+        note = f"last reported {age} ago"
+        if "utilityVoltageV" in self._restored:
+            note += ", before the last restart"
+        rpm = self.values.get("engineSpeedRpm") or 0
         if util_v > 100:
-            return "utility", f"utility at {util_v} V"
-        rpm = fresh("engineSpeedRpm")
-        if util_v < 10 and rpm is not None and rpm > 100:
-            return "generator", "utility absent, engine running"
+            return "utility", f"utility at {util_v} V ({note})"
+        if util_v < 10 and rpm > 100:
+            return "generator", f"utility absent, engine running ({note})"
         if util_v < 10:
-            return "unknown", "utility absent, engine not reported running"
-        return "unknown", f"utility voltage low ({util_v} V)"
+            return "unknown", f"utility absent, engine not reported running ({note})"
+        return "unknown", f"utility voltage low: {util_v} V ({note})"
 
     def get_power_source(self):
         """(source, reason, utility_age_s) — see _power_source."""
@@ -242,6 +266,32 @@ class GeneratorState:
             source, reason = self._power_source(now)
             util_ts = self.value_timestamps.get("utilityVoltageV")
             return source, reason, (round(now - util_ts, 1) if util_ts else None)
+
+    # ── Last-value persistence (see persist.py) ──────────────────────────
+
+    def export_values(self):
+        """{field: [value, timestamp]} for everything reported so far."""
+        with self.lock:
+            return {k: [v, self.value_timestamps.get(k, 0.0)] for k, v in self.values.items()}
+
+    def restore_values(self, saved):
+        """Load values saved by a previous run. They count as last-reported
+        readings, flagged as restored until the RDC reports them again."""
+        n = 0
+        with self.lock:
+            for name, pair in saved.items():
+                try:
+                    value, ts = pair
+                    ts = float(ts)
+                except (TypeError, ValueError):
+                    continue
+                if name in self.values or not isinstance(value, (int, float, str)):
+                    continue
+                self.values[name] = value
+                self.value_timestamps[name] = ts
+                self._restored.add(name)
+                n += 1
+        return n
 
     def get_display_mode(self):
         with self.lock:
@@ -327,6 +377,7 @@ class GeneratorState:
                 "power_source": power_source,
                 "power_source_reason": power_source_reason,
                 "utility_age_s": round(now - util_ts, 1) if util_ts else None,
+                "restored_fields": sorted(self._restored),
                 "values": vals,
                 "visibility": visibility,
                 "proxy_mode": self.proxy_mode,

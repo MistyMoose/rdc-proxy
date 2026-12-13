@@ -236,6 +236,7 @@ def test_power_source_is_published_with_discovery_and_reason(fresh_state, isolat
     client = FakeMqttClient()
     pub = MqttPublisher(_cfg(device_id="gen1"), client_factory=lambda: client)
     fresh_state.rdc_connected = True
+    fresh_state.last_rx = __import__("time").time()
     fresh_state.update("utilityVoltageV", 248.3)
 
     assert pub.publish_power_source(fresh_state, now=1000.0) is True
@@ -255,13 +256,14 @@ def test_power_source_only_republished_on_change_or_heartbeat(fresh_state, isola
     client = FakeMqttClient()
     pub = MqttPublisher(_cfg(device_id="gen1"), client_factory=lambda: client)
     fresh_state.rdc_connected = True
+    fresh_state.last_rx = __import__("time").time()
     fresh_state.update("utilityVoltageV", 248.3)
 
     assert pub.publish_power_source(fresh_state, now=1000.0) is True
     assert pub.publish_power_source(fresh_state, now=1005.0) is False          # unchanged
     assert pub.publish_power_source(fresh_state, now=1061.0) is True           # heartbeat
 
-    fresh_state.value_timestamps["utilityVoltageV"] -= 500                      # reading goes stale
+    fresh_state.last_rx -= 500                                                  # link goes silent
     assert pub.publish_power_source(fresh_state, now=1066.0) is True
     states = [p for t, p in _power_source_msgs(client) if t.endswith("powerSource")]
     assert states == ["utility", "utility", "unknown"]
@@ -271,6 +273,7 @@ def test_power_source_reports_generator_and_disconnect(fresh_state, isolated_cfg
     client = FakeMqttClient()
     pub = MqttPublisher(_cfg(device_id="gen1"), client_factory=lambda: client)
     fresh_state.rdc_connected = True
+    fresh_state.last_rx = __import__("time").time()
     fresh_state.update("utilityVoltageV", 0.0)
     fresh_state.update("engineSpeedRpm", 3600)
     pub.publish_power_source(fresh_state, now=1000.0)

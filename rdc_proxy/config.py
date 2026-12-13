@@ -15,9 +15,13 @@ import os
 # a field → the field is engine-gated / not emitted in that mode → pruned
 # from the snapshot regardless of how recent the last value was. Derived
 # from real captures on a Kohler RDC2 (see docs/CADENCE-ANALYSIS.md).
+# NOTE: the RDC reports a value only when it changes. Fields that are
+# meaningful in every mode are therefore sticky (-1): the last reported
+# value is shown for as long as we have one, instead of flipping to
+# "No Data" whenever the reading holds steady.
 STALE_THRESHOLDS_DEFAULTS = {
-    "batteryVoltageV":       {"standby": 30,   "exercise": 10,   "running": 10},
-    "controllerTempC":       {"standby": 1800, "exercise": 120,  "running": 120},
+    "batteryVoltageV":       {"standby": -1, "exercise": -1, "running": -1},
+    "controllerTempC":       {"standby": -1, "exercise": -1, "running": -1},
     "engineFrequencyHz":                       {"exercise": 5,   "running": 5},
     "engineFrequencyHz_2":                     {"exercise": 15,  "running": 15},
     "engineSpeedRpm":                          {"exercise": 5,   "running": 5},
@@ -26,15 +30,15 @@ STALE_THRESHOLDS_DEFAULTS = {
     "generatorVoltageV_2":                     {"exercise": 30,  "running": 30},
     "generatorVoltageV_3":                     {"exercise": 15,  "running": 15},
     "generatorVoltageV_4":                     {"exercise": 15,  "running": 15},
-    "lubeOilTempC":          {"standby": 30,   "exercise": 30,   "running": 30},
+    "lubeOilTempC":          {"standby": -1, "exercise": -1, "running": -1},
     "maintHoursSinceLast":                     {"exercise": 30,  "running": 30},
     "timestamp":             {"standby": 5,    "exercise": 5,    "running": 5},
-    "totalOperationHours":   {"standby": 600,  "exercise": 10,   "running": 10},
-    "totalOperationHours_2": {"standby": 1200, "exercise": 1200, "running": 1200},
+    "totalOperationHours":   {"standby": -1, "exercise": -1, "running": -1},
+    "totalOperationHours_2": {"standby": -1, "exercise": -1, "running": -1},
     "totalRuntimeHours":                       {"exercise": 1200,"running": 1200},
-    "utilityFrequencyHz":    {"standby": 30,   "exercise": 30,   "running": 30},
-    "utilityVoltageV":       {"standby": 15,   "exercise": 30,   "running": 30},
-    "utilityVoltageV_B":     {"standby": 15,   "exercise": 30,   "running": 30},
+    "utilityFrequencyHz":    {"standby": -1, "exercise": -1, "running": -1},
+    "utilityVoltageV":       {"standby": -1, "exercise": -1, "running": -1},
+    "utilityVoltageV_B":     {"standby": -1, "exercise": -1, "running": -1},
     # Session-header fields. The RDC only emits these at TCP connect (plus
     # engineState transitions). -1 = sticky: once the value has been
     # received in this session, it never goes stale. On the next reconnect
@@ -82,9 +86,14 @@ DEFAULT_CONFIG = {
     "internet_stable_before_proxy_s": 300,
     "oil_check_runtime_hours": 24,
     "stale_seconds": 45,
-    # How old the utility-voltage reading may be before the dashboard's
-    # power-source banner says "unknown" instead of guessing.
+    # How long the RDC link may be completely silent before the power
+    # source is reported as "unknown". (Not the age of the utility reading:
+    # the RDC only reports changes, so a steady reading can be hours old.)
     "power_source_max_age_s": 120,
+    # Save the last reported values to <config_dir>/last-values.json and
+    # restore them at startup (the RDC does not repeat them on reconnect).
+    "persist_values": True,
+    "persist_interval_s": 30,
     "stale_thresholds": STALE_THRESHOLDS_DEFAULTS,
     "visibility": VISIBILITY_DEFAULTS,
     "config_dir": "/etc/rdc-proxy",

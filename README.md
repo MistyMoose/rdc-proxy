@@ -23,9 +23,17 @@ Changes from upstream:
   text) and `/api/unmapped` (JSON) list every parameter id the RDC sends that
   `PARAM_MAP` doesn't know, with decode guesses and recent value history.
 - **The power-source banner never guesses.** It shows "unknown" with a reason
-  unless a utility-voltage reading newer than `power_source_max_age_s`
-  (default 120) supports "Utility" or "Generator". `/api/status` carries
+  unless the last reported utility voltage supports "Utility" or "Generator"
+  and the RDC link is alive (connected, and something received within
+  `power_source_max_age_s`, default 120). `/api/status` carries
   `power_source`, `power_source_reason` and `utility_age_s`.
+- **Values are held, not expired.** The RDC (firmware 4.0.3 at least) reports
+  a value only when it changes and does not repeat it on reconnect, so a
+  steady utility voltage can go unreported for hours. Fields that are
+  meaningful in every mode are therefore sticky by default instead of
+  flipping to "No Data", and the last reported values are saved to
+  `<config_dir>/last-values.json` and restored at startup
+  (`persist_values`, on by default).
 - **Power source over MQTT.** The same derived value is published as a Home
   Assistant enum sensor ("Power Source": `utility` / `generator` /
   `unknown`) with the reason and the utility reading's age as attributes. It

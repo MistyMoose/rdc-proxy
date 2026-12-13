@@ -124,9 +124,12 @@ def test_handshake_have_requires_greeting_and_config(reset_handshake):
 # ── Per-mode stale pruning ─────────────────────────────────────────────────
 
 def test_snapshot_uses_per_mode_threshold(fresh_state, isolated_cfg):
-    # controllerTempC threshold in standby = 1800; exercise = 120. Age it
-    # to 200s and verify it's kept in standby, pruned in exercise.
+    # Give controllerTempC explicit per-mode thresholds (the defaults are
+    # sticky): standby 1800, exercise 120. Age it to 200s and verify it's
+    # kept in standby, pruned in exercise.
     import time
+    isolated_cfg["stale_thresholds"] = dict(isolated_cfg["stale_thresholds"])
+    isolated_cfg["stale_thresholds"]["controllerTempC"] = {"standby": 1800, "exercise": 120, "running": 120}
     fresh_state.update("controllerTempC", 55.0)
     fresh_state.value_timestamps["controllerTempC"] = time.time() - 200
 
@@ -141,6 +144,16 @@ def test_snapshot_uses_per_mode_threshold(fresh_state, isolated_cfg):
     snap = fresh_state.snapshot()
     assert snap["mode"] == "exercise"
     assert "controllerTempC" not in snap["values"]
+
+
+def test_report_on_change_fields_are_sticky_by_default(fresh_state, isolated_cfg):
+    # The RDC only reports changes: a steady reading must not become "No Data".
+    import time
+    for field, value in (("utilityVoltageV", 248.3), ("batteryVoltageV", 13.3), ("controllerTempC", 21)):
+        fresh_state.update(field, value)
+        fresh_state.value_timestamps[field] = time.time() - 6 * 3600
+    vals = fresh_state.snapshot()["values"]
+    assert vals["utilityVoltageV"] == 248.3 and vals["batteryVoltageV"] == 13.3 and "controllerTempF" in vals
 
 
 def test_engine_gated_field_pruned_in_standby(fresh_state, isolated_cfg):
@@ -267,26 +280,58 @@ def test_unmapped_web_endpoints(fresh_state, monkeypatch):
     assert "0x7777" in text and "48.2" in text
 
 
-def test_power_source_unknown_until_connected_and_fresh(fresh_state, isolated_cfg):
+def _live(state):
+    """Mark the RDC link as connected with data just received."""
+    import time
+    state.rdc_connected = True
+    state.last_rx = time.time()
+
+
+def test_power_source_unknown_until_connected_and_reported(fresh_state, isolated_cfg):
     assert fresh_state.snapshot()["power_source"] == "unknown"       # nothing yet
     fresh_state.update("utilityVoltageV", 248.3)
     assert fresh_state.snapshot()["power_source"] == "unknown"       # RDC not connected
-    fresh_state.rdc_connected = True
+    _live(fresh_state)
     snap = fresh_state.snapshot()
     assert snap["power_source"] == "utility" and snap["utility_age_s"] is not None
 
 
-def test_power_source_goes_unknown_when_reading_is_stale(fresh_state, isolated_cfg):
+def test_connected_but_utility_never_reported_is_unknown(fresh_state, isolated_cfg):
+    _live(fresh_state)
+    fresh_state.update("batteryVoltageV", 13.3)
+    snap = fresh_state.snapshot()
+    assert snap["power_source"] == "unknown" and "not reported yet" in snap["power_source_reason"]
+
+
+def test_steady_utility_reading_stays_valid_while_link_is_alive(fresh_state, isolated_cfg):
+    # The RDC reports only changes: a 3-hour-old reading on a live link is
+    # still the current value.
+    _live(fresh_state)
+    fresh_state.update("utilityVoltageV", 248.3)
+    fresh_state.value_timestamps["utilityVoltageV"] -= 3 * 3600
+    snap = fresh_state.snapshot()
+    assert snap["power_source"] == "utility"
+    assert "3 h ago" in snap["power_source_reason"] and snap["utility_age_s"] > 10000
+
+
+def test_power_source_goes_unknown_when_link_goes_silent(fresh_state, isolated_cfg):
+    _live(fresh_state)
+    fresh_state.update("utilityVoltageV", 248.3)
+    fresh_state.last_rx -= 121                                        # nothing at all for > max age
+    snap = fresh_state.snapshot()
+    assert snap["power_source"] == "unknown" and "no data" in snap["power_source_reason"]
+
+
+def test_ingesting_any_data_keeps_the_link_alive(fresh_state, isolated_cfg):
     fresh_state.rdc_connected = True
     fresh_state.update("utilityVoltageV", 248.3)
-    fresh_state.value_timestamps["utilityVoltageV"] -= 121            # older than max age
-    snap = fresh_state.snapshot()
-    assert snap["power_source"] == "unknown"
-    assert "utility voltage" in snap["power_source_reason"]
+    assert fresh_state.snapshot()["power_source"] == "unknown"       # nothing received on the wire yet
+    fresh_state.ingest_buffer(_frame([(0x7777, struct.pack("<i", 1))]))   # an unmapped record counts
+    assert fresh_state.snapshot()["power_source"] == "utility"
 
 
 def test_power_source_generator_needs_engine_running(fresh_state, isolated_cfg):
-    fresh_state.rdc_connected = True
+    _live(fresh_state)
     fresh_state.update("utilityVoltageV", 0.0)
     assert fresh_state.snapshot()["power_source"] == "unknown"       # outage, engine not up
     fresh_state.update("engineSpeedRpm", 3600)
@@ -294,6 +339,39 @@ def test_power_source_generator_needs_engine_running(fresh_state, isolated_cfg):
 
 
 def test_engine_running_without_utility_reading_is_unknown(fresh_state, isolated_cfg):
-    fresh_state.rdc_connected = True
+    _live(fresh_state)
     fresh_state.update("engineSpeedRpm", 3600)                        # e.g. an exercise
     assert fresh_state.snapshot()["power_source"] == "unknown"
+
+
+def test_last_values_survive_a_restart_and_are_flagged(fresh_state, isolated_cfg):
+    from rdc_proxy.persist import load_values, save_values, values_path
+    from rdc_proxy.state import GeneratorState
+    fresh_state.update("utilityVoltageV", 248.3)
+    fresh_state.update("serialNumber", "00TESTSN0000")
+    save_values(isolated_cfg, fresh_state)
+
+    after = GeneratorState()                                          # the restarted process
+    assert load_values(isolated_cfg, after) == 2
+    assert after.last_update == 0.0 and after.last_rx == 0.0          # restoring is not "data received"
+    assert after.snapshot()["power_source"] == "unknown"              # not connected yet
+    _live(after)
+    snap = after.snapshot()
+    assert snap["power_source"] == "utility" and "before the last restart" in snap["power_source_reason"]
+    assert snap["restored_fields"] == ["serialNumber", "utilityVoltageV"]
+
+    after.update("utilityVoltageV", 0.0)                              # a fresh report replaces it
+    after.update("engineSpeedRpm", 3600)
+    snap = after.snapshot()
+    assert snap["power_source"] == "generator" and "restart" not in snap["power_source_reason"]
+    assert snap["restored_fields"] == ["serialNumber"]
+    assert open(values_path(isolated_cfg)).read().startswith("{")
+
+
+def test_missing_or_corrupt_values_file_is_harmless(fresh_state, isolated_cfg):
+    from rdc_proxy.persist import load_values, values_path
+    assert load_values(isolated_cfg, fresh_state) == 0
+    open(values_path(isolated_cfg), "w").write("not json")
+    assert load_values(isolated_cfg, fresh_state) == 0
+    open(values_path(isolated_cfg), "w").write('{"values": {"x": "bad", "y": [1, "nope"], "z": [[1], 5]}}')
+    assert load_values(isolated_cfg, fresh_state) == 0 and fresh_state.snapshot()["values"] == {}
