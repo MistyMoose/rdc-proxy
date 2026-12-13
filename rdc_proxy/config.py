@@ -36,7 +36,11 @@ STALE_THRESHOLDS_DEFAULTS = {
     "totalOperationHours":   {"standby": -1, "exercise": -1, "running": -1},
     "totalOperationHours_2": {"standby": -1, "exercise": -1, "running": -1},
     "totalRuntimeHours":                       {"exercise": 1200,"running": 1200},
-    "engineStateCode":       {"standby": -1, "exercise": -1, "running": -1},
+    "atsSourcesAvailable":   {"standby": -1, "exercise": -1, "running": -1},
+    "atsPosition_2":         {"standby": -1, "exercise": -1, "running": -1},
+    "exerciseMode":          {"standby": -1, "exercise": -1, "running": -1},
+    "lowOilPressureSwitch":  {"standby": -1, "exercise": -1, "running": -1},
+    "localMode":             {"standby": -1, "exercise": -1, "running": -1},
     "engineRunningOutput":   {"standby": -1, "exercise": -1, "running": -1},
     "engineTargetSpeedRpm":  {"standby": -1, "exercise": -1, "running": -1},
     "generatorStatusCode":   {"standby": -1, "exercise": -1, "running": -1},
@@ -65,11 +69,11 @@ STALE_THRESHOLDS_DEFAULTS = {
     "utilityVoltageV":       {"standby": -1, "exercise": -1, "running": -1},
     "utilityVoltageV_B":     {"standby": -1, "exercise": -1, "running": -1},
     # Session-header fields. The RDC only emits these at TCP connect (plus
-    # engineState transitions). -1 = sticky: once the value has been
+    # transfer-switch transitions). -1 = sticky: once the value has been
     # received in this session, it never goes stale. On the next reconnect
     # it re-emits and the value just refreshes; if we never get it, the
     # field stays absent from the snapshot (No Data overlay).
-    "engineState":           {"standby": -1, "exercise": -1, "running": -1},
+    "atsPosition":           {"standby": -1, "exercise": -1, "running": -1},
     "loadShed_HVAC_A":       {"standby": -1, "exercise": -1, "running": -1},
     "loadShed_HVAC_B":       {"standby": -1, "exercise": -1, "running": -1},
     "loadShed_Load_A":       {"standby": -1, "exercise": -1, "running": -1},

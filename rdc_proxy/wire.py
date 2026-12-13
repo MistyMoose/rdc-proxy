@@ -37,8 +37,10 @@ PARAM_MAP = {
     0x05EC: ("lastMaintenanceTime",   "raw",   ""),
     0x0602: ("nextMaintenanceTime",   "raw",   ""),
     0x0E14: ("nextExerciseTime",      "raw",   ""),
-    # AC power telemetry, mappings taken from dgrnbrg/rdc-proxy. Not yet seen
-    # on a 26RCA: an unloaded exercise never reported them.
+    # AC power telemetry, mappings taken from dgrnbrg/rdc-proxy. Caspian's
+    # parameter view of a 26RCA in a loaded exercise agrees on 0x0533 (true W,
+    # /10), 0x0535 (% rated) and 0x054C (average amps, /10). An unloaded
+    # exercise never reports them.
     0x052D: ("generatorLoadW",              "div10", "W"),
     0x0533: ("generatorLoadW_2",            "div10", "W"),
     0x0535: ("generatorLoadPercent",        "raw",   "%"),
@@ -48,19 +50,25 @@ PARAM_MAP = {
     0x0523: ("generatorApparentPowerVA_2",  "div10", "VA"),
     0x0525: ("generatorReactivePowerVAR",   "div10", "VAR"),
     0x052B: ("generatorReactivePowerVAR_2", "div10", "VAR"),
-    0x0960: ("engineState",           "raw",   ""),
-    # Found on a 26RCA (RDC2 fw 4.0.3) from an unloaded exercise, 2026-12-13.
-    # 0x0960 never appears on that unit; 0x0961 carries the state instead:
-    # 1 = standby, 3 = unloaded full-speed exercise (other values not yet seen).
-    0x0961: ("engineStateCode",       "raw",   ""),
+    # Transfer switch. Upstream called 0x0960 "engineState" (1 standby,
+    # 2 running) from outage captures; Caspian's parameter view labels it
+    # "ATS Pos" (2 = Generator) and 0x0961 "ATS Src" (3 = Source 1 + Source 2).
+    # A logged unloaded exercise on a 26RCA agrees: 0x0961 went 1 -> 3 when
+    # generator output came up and back to 1 when it dropped, and 0x0960
+    # never changed.
+    0x0960: ("atsPosition",           "raw",   ""),      # 1 utility, 2 generator
+    0x0961: ("atsSourcesAvailable",   "raw",   ""),      # bit 0 utility, bit 1 generator
+    0x0E12: ("exerciseMode",          "raw",   ""),      # 3 loaded full speed (per Caspian)
+    0x0463: ("lowOilPressureSwitch",  "raw",   ""),      # per Caspian ("LOP Sw")
+    0x06AF: ("localMode",             "raw",   ""),      # per Caspian ("Local Mode")
     0x044D: ("engineTargetSpeedRpm",  "raw",   "RPM"),   # 3600 from start to stop, else 0
     0x3750: ("engineRunningOutput",   "raw",   ""),      # 1 while the engine runs
-    0x05BF: ("generatorStatusCode",   "raw",   ""),      # 1 start, 17 running, 4/6 stopping, 15 idle
+    0x05BF: ("generatorStatusCode",   "raw",   ""),      # "Genset State": 1 start, 17 unloaded run, 11 loaded exercise, 4/6 stopping, 15 idle
     0x0608: ("maintenanceDueInS",     "raw",   "s"),     # counts down to the next-maintenance date
     # Unconfirmed readings of what was observed:
     0x0656: ("governorPositionPct",   "div10", "%"),     # ~102 at crank, 31-34 running, -2 at stop
     0x05E6: ("engineStartCount",      "raw",   ""),      # reported once, shortly after start
-    0x0A92: ("engineState_2",         "raw",   ""),
+    0x0A92: ("atsPosition_2",         "raw",   ""),      # mirror of 0x0960
     0x378C: ("loadShed_HVAC_A",       "raw",   ""),
     0x3796: ("loadShed_HVAC_B",       "raw",   ""),
     0x37A0: ("loadShed_Load_A",       "raw",   ""),

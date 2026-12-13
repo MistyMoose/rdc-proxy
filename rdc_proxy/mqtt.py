@@ -46,7 +46,12 @@ FIELD_META = {
     "lastMaintenanceTime": {"device_class": "timestamp", "name": "Last Maintenance"},
     "nextMaintenanceTime": {"device_class": "timestamp", "name": "Next Maintenance"},
     "nextExerciseTime": {"device_class": "timestamp", "name": "Next Exercise"},
-    "engineStateCode": {"entity_category": "diagnostic"},
+    "atsPosition": {"name": "Transfer Switch Position Code", "entity_category": "diagnostic"},
+    "atsPosition_2": {"name": "Transfer Switch Position Code 2", "entity_category": "diagnostic"},
+    "atsSourcesAvailable": {"name": "Sources Available Code", "entity_category": "diagnostic"},
+    "exerciseMode": {"entity_category": "diagnostic"},
+    "lowOilPressureSwitch": {"entity_category": "diagnostic"},
+    "localMode": {"entity_category": "diagnostic"},
     "engineRunningOutput": {"entity_category": "diagnostic"},
     "engineTargetSpeedRpm": {"state_class": "measurement", "name": "Engine Target Speed"},
     "generatorStatusCode": {"entity_category": "diagnostic"},
@@ -77,7 +82,10 @@ DEVICE_FIELDS = {"modelCode", "serialNumber"}
 UNPUBLISHED_FIELDS = {"engineSpeedRpm_2"}
 # Sensors earlier versions published. Their discovery configs and retained
 # states are cleared once, so Home Assistant removes the stale entities.
-RETIRED_FIELDS = ("engineSpeedRpm_2", "generatorVoltageV_3", "generatorVoltageV_4")
+RETIRED_FIELDS = (
+    "engineSpeedRpm_2", "generatorVoltageV_3", "generatorVoltageV_4",
+    "engineState", "engineState_2", "engineStateCode",
+)
 
 # Derived sensor: what is feeding the house, decided by GeneratorState from
 # fresh readings only. Published on change and re-published periodically,

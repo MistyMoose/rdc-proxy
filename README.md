@@ -45,17 +45,25 @@ Changes from upstream:
   `running` / `unknown`) with the reason as an attribute. They
   are re-evaluated every 5 seconds, so it turns `unknown` when readings go
   stale or the RDC disconnects.
+- **Transfer switch decoded.** `0x0960` is the transfer-switch position
+  (1 utility, 2 generator) and `0x0961` the sources available (bit 0 utility,
+  bit 1 generator), per the parameter labels in Caspian's playback view and a
+  logged exercise on a 26RCA. Upstream had `0x0960` as "engineState". Power
+  source now comes from the switch position when it has been reported and
+  nothing newer contradicts it; generator state uses it to tell a loaded
+  exercise or an outage (on generator) from an unloaded exercise (on
+  utility), and reports standby when the controller says the generator is
+  not a live source.
 - **More parameters decoded** (26RCA, RDC2 firmware 4.0.3, from a logged
-  unloaded exercise): engine state code `0x0961` (1 standby, 3 unloaded
-  exercise; `0x0960` never appears on this unit), target engine speed
-  `0x044D`, engine-running output `0x3750`, generator status code `0x05BF`,
-  seconds until next maintenance `0x0608`, and two unconfirmed readings
-  (governor position `0x0656`, engine start count `0x05E6`). Generator state
-  uses the controller's own state code when it has one. `0x0A4A`/`0x0A50`
-  are renamed from generatorVoltageV_3/_4 to atsGeneratorVoltageV(_B): they
-  are the generator voltage measured at the transfer switch. The secondary
-  engine speed `0x0663` is no longer published (it never returns to zero);
-  the old MQTT entities are removed automatically.
+  unloaded exercise, plus labels seen in Caspian): target engine speed
+  `0x044D`, engine-running output `0x3750`, genset state code `0x05BF`,
+  exercise mode `0x0E12`, low-oil-pressure switch `0x0463`, local mode
+  `0x06AF`, seconds until next maintenance `0x0608`, and two unconfirmed
+  readings (governor position `0x0656`, engine start count `0x05E6`).
+  `0x0A4A`/`0x0A50` are renamed from generatorVoltageV_3/_4 to
+  atsGeneratorVoltageV(_B): the generator voltage measured at the transfer
+  switch. The secondary engine speed `0x0663` is no longer published (it
+  never returns to zero); retired MQTT entities are removed automatically.
 - **Controller events.** `0x2715` (the event that just happened, with the
   controller's own timestamp) and `0x2714` (the currently active condition
   codes) are decoded. Events appear in the dashboard's Events panel, as
@@ -69,8 +77,8 @@ Changes from upstream:
   this host's timezone differs from the controller's.
 - **AC power telemetry** (load W and %, current, power factor, apparent and
   reactive power) and two identity strings, with mappings taken from
-  [dgrnbrg/rdc-proxy](https://github.com/dgrnbrg/rdc-proxy). Not yet observed
-  on a 26RCA.
+  [dgrnbrg/rdc-proxy](https://github.com/dgrnbrg/rdc-proxy). Caspian's view of
+  a 26RCA under load agrees on true power, percent of rated and current.
 - **Parameter change log.** With `"param_log": true`, every value change
   (mapped or not) is appended to `<config_dir>/param-log.csv`, rotated once at
   `param_log_max_mb` (default 20), downloadable at `/param-log.csv`.

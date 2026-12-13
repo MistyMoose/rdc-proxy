@@ -19,9 +19,12 @@ from rdc_proxy.wire import (
 )
 
 
-# engineStateCode (0x0961) values seen so far on a 26RCA / RDC2 fw 4.0.3.
-ENGINE_STATE_STANDBY = 1
-ENGINE_STATE_UNLOADED_EXERCISE = 3
+# atsPosition (0x0960) and atsSourcesAvailable (0x0961, a bit mask).
+ATS_ON_UTILITY = 1
+ATS_ON_GENERATOR = 2
+SOURCE_UTILITY = 1
+SOURCE_GENERATOR = 2
+EXERCISE_ACTIVE_CONDITION = "170"     # in activeConditionCodes while an exercise runs
 
 
 def _ticks_to_naive(ticks):
@@ -336,6 +339,24 @@ class GeneratorState:
             return "no data from the controller recently"
         return None
 
+    def _ats_position(self, now):
+        """Last reported transfer-switch position, or None when it is unknown
+        or contradicted by something reported after it (a transfer we never
+        heard about, e.g. across a restart)."""
+        pos = self.values.get("atsPosition")
+        if pos not in (ATS_ON_UTILITY, ATS_ON_GENERATOR):
+            return None
+        pos_ts = self.value_timestamps.get("atsPosition", 0)
+        util_v = self.values.get("utilityVoltageV")
+        util_ts = self.value_timestamps.get("utilityVoltageV", 0)
+        rpm = self.values.get("engineSpeedRpm")
+        rpm_ts = self.value_timestamps.get("engineSpeedRpm", 0)
+        if pos == ATS_ON_UTILITY and util_v is not None and util_v < 10 and util_ts > pos_ts:
+            return None      # utility went away after the switch last reported "utility"
+        if pos == ATS_ON_GENERATOR and rpm is not None and rpm <= 100 and rpm_ts > pos_ts:
+            return None      # engine stopped after the switch last reported "generator"
+        return pos
+
     def _generator_state(self, now):
         """(state, reason): standby / exercise / running / unknown.
 
@@ -348,10 +369,16 @@ class GeneratorState:
             return "unknown", problem
         rpm, age, running = self._engine_rpm(now)
         util_v = self.values.get("utilityVoltageV")
-        code = self.values.get("engineStateCode")
+        pos = self._ats_position(now)
+        sources = self.values.get("atsSourcesAvailable")
         if running:
-            if code == ENGINE_STATE_UNLOADED_EXERCISE:
-                return "exercise", f"controller reports unloaded exercise, engine at {rpm} RPM"
+            exercising = EXERCISE_ACTIVE_CONDITION in str(self.values.get("activeConditionCodes", "")).split(",")
+            if pos == ATS_ON_GENERATOR:
+                if exercising:
+                    return "exercise", f"loaded exercise: engine at {rpm} RPM, transfer switch on generator"
+                return "running", f"engine at {rpm} RPM, transfer switch on generator"
+            if pos == ATS_ON_UTILITY:
+                return "exercise", f"engine at {rpm} RPM, transfer switch on utility"
             if util_v is None:
                 return "unknown", f"engine running at {rpm} RPM, utility voltage not reported yet"
             if util_v < 10:
@@ -359,16 +386,16 @@ class GeneratorState:
             if util_v > 100:
                 return "exercise", f"engine at {rpm} RPM, utility present ({util_v} V)"
             return "unknown", f"engine at {rpm} RPM, utility voltage low ({util_v} V)"
-        if code == ENGINE_STATE_STANDBY and (
+        if sources is not None and not (sources & SOURCE_GENERATOR) and (
                 rpm is None or rpm <= 100
-                or self.value_timestamps.get("engineStateCode", 0) >= self.value_timestamps.get("engineSpeedRpm", 0)):
-            # The controller's own word, last reported and (it only reports
-            # changes) still current. A start shows up as engine speed first,
-            # which is handled above.
-            note = _fmt_age(now - self.value_timestamps.get("engineStateCode", now))
-            if "engineStateCode" in self._restored:
+                or self.value_timestamps.get("atsSourcesAvailable", 0) >= self.value_timestamps.get("engineSpeedRpm", 0)):
+            # The controller's own word that the generator is not a live
+            # source: last reported and (it only reports changes) still
+            # current. A start shows up as engine speed first, handled above.
+            note = _fmt_age(now - self.value_timestamps.get("atsSourcesAvailable", now))
+            if "atsSourcesAvailable" in self._restored:
                 note += ", before the last restart"
-            return "standby", f"controller reports standby (last reported {note} ago)"
+            return "standby", f"controller reports no generator output (last reported {note} ago)"
         if rpm is not None and rpm > 100 and "engineSpeedRpm" not in self._restored \
                 and self.rdc_connected_since is not None \
                 and self.value_timestamps["engineSpeedRpm"] >= self.rdc_connected_since:
@@ -393,10 +420,22 @@ class GeneratorState:
         old it is. What makes the answer "unknown" is a dead link (no
         connection, or nothing at all received for power_source_max_age_s),
         or never having been told the utility voltage. Never a default.
+
+        The transfer switch's own position is used when it has been reported
+        and nothing newer contradicts it; utility voltage and engine speed
+        are the fallback.
         """
         problem = self._link_problem(now)
         if problem:
             return "unknown", problem
+        pos = self._ats_position(now)
+        if pos is not None:
+            note = "last reported " + _fmt_age(now - self.value_timestamps.get("atsPosition", now)) + " ago"
+            if "atsPosition" in self._restored:
+                note += ", before the last restart"
+            if pos == ATS_ON_GENERATOR:
+                return "generator", f"transfer switch on generator ({note})"
+            return "utility", f"transfer switch on utility ({note})"
         util_v = self.values.get("utilityVoltageV")
         if util_v is None:
             return "unknown", "utility voltage not reported yet"

@@ -447,39 +447,86 @@ def test_connected_since_tracks_the_connection(fresh_state):
     assert fresh_state.rdc_connected_since is None
 
 
-# ── Controller-reported engine state (0x0961) ────────────────────────────
+# ── Transfer switch position (0x0960) and sources available (0x0961) ─────
 
-def test_controller_standby_code_gives_standby_without_waiting(fresh_state, isolated_cfg):
+def test_no_generator_source_gives_standby_without_waiting(fresh_state, isolated_cfg):
     _live_for(fresh_state, 5)                                          # well inside the settle window
     assert fresh_state.snapshot()["generator_state"] == "unknown"
-    fresh_state.update("engineStateCode", 1)
+    fresh_state.update("atsSourcesAvailable", 1)                       # utility only
     snap = fresh_state.snapshot()
-    assert snap["generator_state"] == "standby" and "controller reports standby" in snap["generator_state_reason"]
+    assert snap["generator_state"] == "standby" and "no generator output" in snap["generator_state_reason"]
 
 
-def test_controller_exercise_code_wins_over_utility_inference(fresh_state, isolated_cfg):
+def test_both_sources_available_is_not_treated_as_a_state(fresh_state, isolated_cfg):
+    # 3 = utility + generator: true in an unloaded exercise, a loaded one, and
+    # after utility returns during an outage. It must not decide the state.
     _live_for(fresh_state, 300)
+    fresh_state.update("atsSourcesAvailable", 3)
     fresh_state.update("engineSpeedRpm", 3600)
-    fresh_state.update("engineStateCode", 3)                           # utility voltage never reported
-    snap = fresh_state.snapshot()
-    assert snap["generator_state"] == "exercise" and "unloaded exercise" in snap["generator_state_reason"]
+    assert fresh_state.snapshot()["generator_state"] == "unknown"      # utility voltage not reported
+    fresh_state.update("utilityVoltageV", 248.3)
+    assert fresh_state.snapshot()["generator_state"] == "exercise"
 
 
-def test_engine_speed_beats_an_old_standby_code(fresh_state, isolated_cfg):
-    # At a start, speed is reported ~10 s before the state code changes.
+def test_engine_speed_beats_an_old_no_generator_report(fresh_state, isolated_cfg):
+    # At a start, speed is reported ~10 s before sources-available changes.
     _live_for(fresh_state, 300)
     fresh_state.update("utilityVoltageV", 248.3)
-    fresh_state.update("engineStateCode", 1)
+    fresh_state.update("atsSourcesAvailable", 1)
     fresh_state.update("engineSpeedRpm", 465)
     assert fresh_state.snapshot()["generator_state"] == "exercise"
 
 
-def test_standby_code_after_a_speed_report_that_went_quiet(fresh_state, isolated_cfg):
+def test_no_generator_report_after_a_speed_report_that_went_quiet(fresh_state, isolated_cfg):
     _live_for(fresh_state, 600)
     fresh_state.update("engineSpeedRpm", 3600)
     fresh_state.value_timestamps["engineSpeedRpm"] -= 300              # stop was never reported...
-    fresh_state.update("engineStateCode", 1)                           # ...but the controller says standby
+    fresh_state.update("atsSourcesAvailable", 1)                       # ...but the generator source is gone
     assert fresh_state.snapshot()["generator_state"] == "standby"
+
+
+def test_transfer_switch_position_decides_the_power_source(fresh_state, isolated_cfg):
+    _live_for(fresh_state, 300)
+    fresh_state.update("atsPosition", 1)                               # no utility voltage reported at all
+    snap = fresh_state.snapshot()
+    assert snap["power_source"] == "utility" and "transfer switch on utility" in snap["power_source_reason"]
+    fresh_state.update("engineSpeedRpm", 3600)
+    fresh_state.update("atsPosition", 2)
+    snap = fresh_state.snapshot()
+    assert snap["power_source"] == "generator" and snap["generator_state"] == "running"
+
+
+def test_loaded_exercise_is_exercise_on_generator_power(fresh_state, isolated_cfg):
+    _live_for(fresh_state, 300)
+    fresh_state.update("utilityVoltageV", 250.8)
+    fresh_state.update("activeConditionCodes", "9,15,170,228,246")     # 170: exercise in progress
+    fresh_state.update("engineSpeedRpm", 3595)
+    fresh_state.update("atsPosition", 2)
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "exercise" and "loaded exercise" in snap["generator_state_reason"]
+    assert snap["power_source"] == "generator"
+
+
+def test_engine_on_utility_position_is_an_unloaded_exercise(fresh_state, isolated_cfg):
+    _live_for(fresh_state, 300)
+    fresh_state.update("atsPosition", 1)
+    fresh_state.update("engineSpeedRpm", 3600)
+    snap = fresh_state.snapshot()
+    assert snap["generator_state"] == "exercise" and snap["power_source"] == "utility"
+
+
+def test_stale_switch_position_is_dropped_when_newer_readings_contradict_it(fresh_state, isolated_cfg):
+    _live_for(fresh_state, 300)
+    fresh_state.update("atsPosition", 1)
+    fresh_state.value_timestamps["atsPosition"] -= 3600                # e.g. restored; a transfer was missed
+    fresh_state.update("utilityVoltageV", 0.0)
+    fresh_state.update("engineSpeedRpm", 3600)
+    assert fresh_state.snapshot()["power_source"] == "generator"       # falls back to voltage + engine
+    fresh_state.update("atsPosition", 2)
+    fresh_state.value_timestamps["atsPosition"] -= 3600
+    fresh_state.update("utilityVoltageV", 248.3)
+    fresh_state.update("engineSpeedRpm", 0)                            # engine stopped after "on generator"
+    assert fresh_state.snapshot()["power_source"] == "utility"
 
 
 def test_new_parameters_decode(fresh_state):
@@ -489,7 +536,7 @@ def test_new_parameters_decode(fresh_state):
         (0x0608, struct.pack("<q", 17264160)),
     ]))
     v = fresh_state.values
-    assert (v["engineStateCode"], v["engineTargetSpeedRpm"], v["engineRunningOutput"]) == (3, 3600, 1)
+    assert (v["atsSourcesAvailable"], v["engineTargetSpeedRpm"], v["engineRunningOutput"]) == (3, 3600, 1)
     assert v["generatorStatusCode"] == 17 and v["governorPositionPct"] == 31.8
     assert v["atsGeneratorVoltageV"] == 244.1 and v["maintenanceDueInS"] == 17264160
     assert fresh_state.get_unmapped() == []
