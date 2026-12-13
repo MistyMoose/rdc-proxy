@@ -53,8 +53,8 @@ def decode_value(raw_bytes, vlen, transform):
     return raw
 
 
-def parse_tlv_records(buf):
-    """Yield (param_id, decoded_name, decoded_value, units) from a TLV buffer.
+def iter_tlv_records(buf):
+    """Yield (param_id, vlen, value_bytes) for EVERY record, mapped or not.
 
     Format (little-endian throughout):
       Header 12B: [len:u32][ver=2:u16][record_count:u16][rsvd:u32]
@@ -87,11 +87,29 @@ def parse_tlv_records(buf):
         if not ok or off != len(body):
             i += 1
             continue
-        for rid, vlen, val in recs:
-            meta = PARAM_MAP.get(rid)
-            if meta:
-                name, transform, units = meta
-                decoded = decode_value(val, vlen, transform)
-                if decoded is not None:
-                    yield rid, name, decoded, units
+        yield from recs
         i += lf
+
+
+def parse_tlv_records(buf):
+    """Yield (param_id, decoded_name, decoded_value, units) for mapped records."""
+    for rid, vlen, val in iter_tlv_records(buf):
+        meta = PARAM_MAP.get(rid)
+        if meta:
+            name, transform, units = meta
+            decoded = decode_value(val, vlen, transform)
+            if decoded is not None:
+                yield rid, name, decoded, units
+
+
+def describe_raw(val, vlen):
+    """Best-effort readings of an undecoded value, for parameter discovery."""
+    out = {"vlen": vlen, "hex": val.hex()}
+    if vlen == 4:
+        out["int"] = struct.unpack("<i", val)[0]
+    elif vlen == 8:
+        out["int"] = struct.unpack("<q", val)[0]
+    text = val.rstrip(b"\x00")
+    if text and all(32 <= b < 127 for b in text):
+        out["text"] = text.decode("ascii")
+    return out

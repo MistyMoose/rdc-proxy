@@ -215,3 +215,53 @@ def test_sticky_threshold_custom_field(fresh_state, isolated_cfg):
     fresh_state.update("customStickyField", "once")
     fresh_state.value_timestamps["customStickyField"] = time.time() - 99999
     assert fresh_state.snapshot()["values"]["customStickyField"] == "once"
+
+
+def _frame(records):
+    """records: [(param_id, value_bytes)] -> one TLV frame."""
+    body = b"".join(
+        struct.pack("<HHI", rid, 0x00C0, len(val)) + val + struct.pack("<H", 0)
+        for rid, val in records
+    )
+    return struct.pack("<IHHI", 12 + len(body), 2, len(records), 0) + body
+
+
+def test_unmapped_params_are_recorded_and_mapped_still_decode(fresh_state):
+    fresh_state.ingest_buffer(_frame([
+        (0x044C, struct.pack("<i", 3600)),     # mapped: engineSpeedRpm
+        (0x7777, struct.pack("<i", 482)),      # unmapped int
+        (0x7778, b"ABC\x00"),                  # unmapped text (also a 4-byte int)
+    ]))
+    assert fresh_state.snapshot()["values"]["engineSpeedRpm"] == 3600
+    rows = {r["id"]: r for r in fresh_state.get_unmapped()}
+    assert set(rows) == {"0x7777", "0x7778"}
+    assert rows["0x7777"]["int"] == 482 and rows["0x7777"]["div10"] == 48.2
+    assert rows["0x7778"]["text"] == "ABC"
+    assert rows["0x7777"]["count"] == 1 and rows["0x7777"]["changes"] == 0
+
+
+def test_unmapped_tracks_changes_and_history(fresh_state):
+    for v in (10, 10, 25):
+        fresh_state.ingest_buffer(_frame([(0x7777, struct.pack("<i", v))]))
+    row = fresh_state.get_unmapped()[0]
+    assert row["count"] == 3 and row["changes"] == 1 and row["int"] == 25
+    assert [h[1] for h in row["history"]] == [10, 25]
+
+
+def test_mapped_param_with_unreadable_shape_is_reported(fresh_state):
+    fresh_state.ingest_buffer(_frame([(0x044C, b"\x01\x02")]))  # rpm id, 2-byte value
+    row = fresh_state.get_unmapped()[0]
+    assert row["id"] == "0x044C" and row["mapped_name"] == "engineSpeedRpm"
+    assert "engineSpeedRpm" not in fresh_state.snapshot()["values"]
+
+
+def test_unmapped_web_endpoints(fresh_state, monkeypatch):
+    from rdc_proxy import web
+    monkeypatch.setattr(web, "STATE", fresh_state)
+    client = web.app.test_client()
+    assert "no unmapped parameters" in client.get("/unmapped").get_data(as_text=True)
+    fresh_state.ingest_buffer(_frame([(0x7777, struct.pack("<i", 482))]))
+    data = client.get("/api/unmapped").get_json()
+    assert data["count"] == 1 and data["params"][0]["id"] == "0x7777"
+    text = client.get("/unmapped").get_data(as_text=True)
+    assert "0x7777" in text and "48.2" in text

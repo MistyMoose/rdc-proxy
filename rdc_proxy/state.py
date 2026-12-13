@@ -13,7 +13,7 @@ from collections import deque
 from datetime import datetime
 
 from rdc_proxy.config import CFG
-from rdc_proxy.wire import parse_tlv_records
+from rdc_proxy.wire import PARAM_MAP, decode_value, describe_raw, iter_tlv_records
 
 
 class GeneratorState:
@@ -44,6 +44,9 @@ class GeneratorState:
         self._events = deque(maxlen=50)
         self._side_channels = {}
         self._update_listeners = []
+        # Parameters the RDC sends that PARAM_MAP has no entry for, keyed by
+        # param id. Kept so new mappings can be worked out from live traffic.
+        self._unmapped = {}
 
     def add_update_listener(self, fn):
         with self.lock:
@@ -94,8 +97,75 @@ class GeneratorState:
                 print(f"[state] update listener failed: {e}", flush=True)
 
     def ingest_buffer(self, buf):
-        for rid, name, value, units in parse_tlv_records(buf):
-            self.update(name, value)
+        for rid, vlen, val in iter_tlv_records(buf):
+            meta = PARAM_MAP.get(rid)
+            if meta is None:
+                self._note_unmapped(rid, vlen, val)
+                continue
+            name, transform, _units = meta
+            decoded = decode_value(val, vlen, transform)
+            if decoded is None:
+                # Mapped id, but a value shape the decoder can't read.
+                self._note_unmapped(rid, vlen, val, name=name)
+                continue
+            self.update(name, decoded)
+
+    _UNMAPPED_MAX = 2000
+    _UNMAPPED_HISTORY = 20
+
+    def _note_unmapped(self, rid, vlen, val, name=None):
+        now = time.time()
+        hexv = val.hex()
+        first = False
+        with self.lock:
+            e = self._unmapped.get(rid)
+            if e is None:
+                if len(self._unmapped) >= self._UNMAPPED_MAX:
+                    return
+                first = True
+                e = self._unmapped[rid] = {
+                    "first_seen": now, "count": 0, "changes": 0,
+                    "hex": None, "history": deque(maxlen=self._UNMAPPED_HISTORY),
+                }
+                if name:
+                    e["mapped_name"] = name
+            e["count"] += 1
+            e["last_seen"] = now
+            if hexv != e["hex"]:
+                if e["hex"] is not None:
+                    e["changes"] += 1
+                e["hex"] = hexv
+                e["vlen"] = vlen
+                e["last_changed"] = now
+                d = describe_raw(val, vlen)
+                e["history"].append([round(now, 1), d.get("int", d.get("text", hexv))])
+        if first:
+            d = describe_raw(val, vlen)
+            shown = d.get("int", d.get("text", hexv))
+            print(f"[unmapped] first sighting of param 0x{rid:04X} (vlen={vlen}) value={shown}", flush=True)
+
+    def get_unmapped(self):
+        """Unmapped parameters seen so far, sorted by id, with decode guesses."""
+        with self.lock:
+            items = [(rid, dict(e, history=list(e["history"]))) for rid, e in self._unmapped.items()]
+        out = []
+        for rid, e in sorted(items):
+            d = describe_raw(bytes.fromhex(e["hex"]), e["vlen"])
+            row = {
+                "id": f"0x{rid:04X}", "vlen": e["vlen"], "hex": e["hex"],
+                "count": e["count"], "changes": e["changes"],
+                "first_seen": e["first_seen"], "last_seen": e["last_seen"],
+                "last_changed": e["last_changed"], "history": e["history"],
+            }
+            if "int" in d:
+                row["int"] = d["int"]
+                row["div10"] = round(d["int"] / 10.0, 2)
+            if "text" in d:
+                row["text"] = d["text"]
+            if "mapped_name" in e:
+                row["mapped_name"] = e["mapped_name"]
+            out.append(row)
+        return out
 
     def update_side_channel(self, name, data):
         with self.lock:

@@ -2,7 +2,9 @@
 
 import os
 
-from flask import Flask, jsonify, render_template, request
+import time
+
+from flask import Flask, Response, jsonify, render_template, request
 
 from rdc_proxy import __version__
 from rdc_proxy.config import (
@@ -39,6 +41,29 @@ def api_status():
     snap["decoded"] = snapshot_decoded()
     snap["version"] = __version__
     return jsonify(snap)
+
+
+@app.route("/api/unmapped")
+def api_unmapped():
+    """Parameters the RDC sends that the decoder has no mapping for."""
+    params = STATE.get_unmapped()
+    return jsonify({"count": len(params), "params": params})
+
+
+@app.route("/unmapped")
+def unmapped_text():
+    """Same data as /api/unmapped, as a plain-text table that pastes cleanly."""
+    now = time.time()
+    lines = [f"{'id':<8}{'len':>4}{'int':>14}{'/10':>12}  {'text':<18}{'count':>8}{'chg':>6}{'age_s':>8}{'chg_age_s':>10}"]
+    for r in STATE.get_unmapped():
+        lines.append(
+            f"{r['id']:<8}{r['vlen']:>4}{str(r.get('int', '')):>14}{str(r.get('div10', '')):>12}  "
+            f"{r.get('text', '')[:18]:<18}{r['count']:>8}{r['changes']:>6}"
+            f"{int(now - r['last_seen']):>8}{int(now - r['last_changed']):>10}"
+        )
+    if len(lines) == 1:
+        lines.append("(no unmapped parameters seen yet)")
+    return Response("\n".join(lines) + "\n", mimetype="text/plain")
 
 
 @app.route("/api/reset-oil-check", methods=["POST"])
