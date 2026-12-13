@@ -47,6 +47,9 @@ class GeneratorState:
         # Parameters the RDC sends that PARAM_MAP has no entry for, keyed by
         # param id. Kept so new mappings can be worked out from live traffic.
         self._unmapped = {}
+        # Optional callable(ts, param_id, name, vlen, value, hex) invoked on
+        # every value change, mapped or not (see paramlog).
+        self._change_sink = None
 
     def add_update_listener(self, fn):
         with self.lock:
@@ -96,6 +99,18 @@ class GeneratorState:
             except Exception as e:
                 print(f"[state] update listener failed: {e}", flush=True)
 
+    def set_change_sink(self, fn):
+        self._change_sink = fn
+
+    def _emit_change(self, ts, rid, name, vlen, value, hexv):
+        sink = self._change_sink
+        if sink is None:
+            return
+        try:
+            sink(ts, rid, name, vlen, value, hexv)
+        except Exception as e:
+            print(f"[state] change sink failed: {e}", flush=True)
+
     def ingest_buffer(self, buf):
         for rid, vlen, val in iter_tlv_records(buf):
             meta = PARAM_MAP.get(rid)
@@ -108,7 +123,10 @@ class GeneratorState:
                 # Mapped id, but a value shape the decoder can't read.
                 self._note_unmapped(rid, vlen, val, name=name)
                 continue
+            changed = self._change_sink is not None and self.values.get(name) != decoded
             self.update(name, decoded)
+            if changed:
+                self._emit_change(time.time(), rid, name, vlen, decoded, val.hex())
 
     _UNMAPPED_MAX = 2000
     _UNMAPPED_HISTORY = 20
@@ -117,6 +135,7 @@ class GeneratorState:
         now = time.time()
         hexv = val.hex()
         first = False
+        changed = False
         with self.lock:
             e = self._unmapped.get(rid)
             if e is None:
@@ -134,11 +153,15 @@ class GeneratorState:
             if hexv != e["hex"]:
                 if e["hex"] is not None:
                     e["changes"] += 1
+                changed = True
                 e["hex"] = hexv
                 e["vlen"] = vlen
                 e["last_changed"] = now
                 d = describe_raw(val, vlen)
                 e["history"].append([round(now, 1), d.get("int", d.get("text", hexv))])
+        if changed:
+            d = describe_raw(val, vlen)
+            self._emit_change(now, rid, name, vlen, d.get("int", d.get("text", hexv)), hexv)
         if first:
             d = describe_raw(val, vlen)
             shown = d.get("int", d.get("text", hexv))
