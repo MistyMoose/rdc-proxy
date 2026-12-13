@@ -79,6 +79,7 @@ _SETTABLE = {
     "internet_check_interval_s",
     "oil_check_runtime_hours",
     "stale_seconds",
+    "power_source_max_age_s",
     "rdc_ip",
     "cloud_dns",
 }

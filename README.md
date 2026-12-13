@@ -5,6 +5,28 @@ controller. Decodes the plaintext TLV wire protocol in real time, survives
 Kohler/Rehlko cloud outages by replaying a captured handshake, and serves a
 local-only dashboard.
 
+## This fork
+
+Fork of [andrewroydshayes/rdc-proxy](https://github.com/andrewroydshayes/rdc-proxy)
+(v0.4.4) for a DNS-redirect deployment with no Pi and no bridge: the RDC's
+DNS 1 points at a small DNS server that answers for the cloud hostname with
+the proxy's own address, so the RDC connects to the proxy directly.
+
+Changes from upstream:
+
+- **Direct connections are recognised reliably.** Upstream only trusted the
+  hostname lookup, which on Debian maps to 127.0.1.1; a connection arriving on
+  the LAN address was mistaken for an intercepted one and the proxy relayed to
+  itself in a loop. Interface addresses and `proxy_listen_addr` now count as
+  local.
+- **Unmapped parameters are recorded** instead of dropped: `/unmapped` (plain
+  text) and `/api/unmapped` (JSON) list every parameter id the RDC sends that
+  `PARAM_MAP` doesn't know, with decode guesses and recent value history.
+- **The power-source banner never guesses.** It shows "unknown" with a reason
+  unless a utility-voltage reading newer than `power_source_max_age_s`
+  (default 120) supports "Utility" or "Generator". `/api/status` carries
+  `power_source`, `power_source_reason` and `utility_age_s`.
+
 ## What it does
 
 - Sits as a Linux L2 bridge between the RDC and your LAN — zero config on the

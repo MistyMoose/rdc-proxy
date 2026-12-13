@@ -82,6 +82,9 @@ DEFAULT_CONFIG = {
     "internet_stable_before_proxy_s": 300,
     "oil_check_runtime_hours": 24,
     "stale_seconds": 45,
+    # How old the utility-voltage reading may be before the dashboard's
+    # power-source banner says "unknown" instead of guessing.
+    "power_source_max_age_s": 120,
     "stale_thresholds": STALE_THRESHOLDS_DEFAULTS,
     "visibility": VISIBILITY_DEFAULTS,
     "config_dir": "/etc/rdc-proxy",

@@ -265,3 +265,35 @@ def test_unmapped_web_endpoints(fresh_state, monkeypatch):
     assert data["count"] == 1 and data["params"][0]["id"] == "0x7777"
     text = client.get("/unmapped").get_data(as_text=True)
     assert "0x7777" in text and "48.2" in text
+
+
+def test_power_source_unknown_until_connected_and_fresh(fresh_state, isolated_cfg):
+    assert fresh_state.snapshot()["power_source"] == "unknown"       # nothing yet
+    fresh_state.update("utilityVoltageV", 248.3)
+    assert fresh_state.snapshot()["power_source"] == "unknown"       # RDC not connected
+    fresh_state.rdc_connected = True
+    snap = fresh_state.snapshot()
+    assert snap["power_source"] == "utility" and snap["utility_age_s"] is not None
+
+
+def test_power_source_goes_unknown_when_reading_is_stale(fresh_state, isolated_cfg):
+    fresh_state.rdc_connected = True
+    fresh_state.update("utilityVoltageV", 248.3)
+    fresh_state.value_timestamps["utilityVoltageV"] -= 121            # older than max age
+    snap = fresh_state.snapshot()
+    assert snap["power_source"] == "unknown"
+    assert "utility voltage" in snap["power_source_reason"]
+
+
+def test_power_source_generator_needs_engine_running(fresh_state, isolated_cfg):
+    fresh_state.rdc_connected = True
+    fresh_state.update("utilityVoltageV", 0.0)
+    assert fresh_state.snapshot()["power_source"] == "unknown"       # outage, engine not up
+    fresh_state.update("engineSpeedRpm", 3600)
+    assert fresh_state.snapshot()["power_source"] == "generator"
+
+
+def test_engine_running_without_utility_reading_is_unknown(fresh_state, isolated_cfg):
+    fresh_state.rdc_connected = True
+    fresh_state.update("engineSpeedRpm", 3600)                        # e.g. an exercise
+    assert fresh_state.snapshot()["power_source"] == "unknown"

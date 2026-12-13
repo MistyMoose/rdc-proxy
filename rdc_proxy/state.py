@@ -184,6 +184,34 @@ class GeneratorState:
             return "exercise"
         return "standby"
 
+    def _power_source(self, now):
+        """(source, reason): what is feeding the house, from fresh readings only.
+
+        Never guesses: with no generator connection or no recent utility
+        reading the answer is "unknown" rather than a default.
+        """
+        max_age = CFG.get("power_source_max_age_s", 120)
+
+        def fresh(field):
+            ts = self.value_timestamps.get(field)
+            if ts is None or (now - ts) > max_age:
+                return None
+            return self.values.get(field)
+
+        if not self.rdc_connected:
+            return "unknown", "generator controller not connected"
+        util_v = fresh("utilityVoltageV")
+        if util_v is None:
+            return "unknown", "no recent utility voltage reading"
+        if util_v > 100:
+            return "utility", f"utility at {util_v} V"
+        rpm = fresh("engineSpeedRpm")
+        if util_v < 10 and rpm is not None and rpm > 100:
+            return "generator", "utility absent, engine running"
+        if util_v < 10:
+            return "unknown", "utility absent, engine not reported running"
+        return "unknown", f"utility voltage low ({util_v} V)"
+
     def get_display_mode(self):
         with self.lock:
             return self._display_mode()
@@ -260,8 +288,14 @@ class GeneratorState:
             # from the dict default to True (shown).
             visibility = CFG.get("visibility", {}).get(mode, {})
 
+            power_source, power_source_reason = self._power_source(now)
+            util_ts = self.value_timestamps.get("utilityVoltageV")
+
             return {
                 "mode": mode,
+                "power_source": power_source,
+                "power_source_reason": power_source_reason,
+                "utility_age_s": round(now - util_ts, 1) if util_ts else None,
                 "values": vals,
                 "visibility": visibility,
                 "proxy_mode": self.proxy_mode,

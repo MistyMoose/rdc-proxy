@@ -237,6 +237,7 @@
   }
   .power-utility   { background: var(--chip-green-bg); color: var(--color-green); }
   .power-generator { background: var(--chip-red-bg);   color: var(--color-red); }
+  .power-unknown   { background: var(--chip-neutral-bg); color: var(--text-muted); }
 
   /* ── Events ───────────────────────────────────────── */
   #events { font-size: 12px; font-family: 'SF Mono', Consolas, monospace; line-height: 1.8; color: var(--text-muted); }
@@ -500,7 +501,7 @@
 
   <!-- Power Source -->
   <div class="card" id="power-card">
-    <div id="power-source" class="power-source power-utility">Home power provided by Utility</div>
+    <div id="power-source" class="power-source power-unknown">Power source unknown — waiting for data</div>
     <div id="gen-timer" style="display:none;">
       <div class="num-display">
         <span class="name">Generator started</span>
@@ -1463,7 +1464,10 @@ async function poll() {
     // Power source
     const ps = document.getElementById('power-source');
     const gt = document.getElementById('gen-timer');
-    if (mode === 'running') {
+    // Decided server-side from fresh readings only (see state._power_source);
+    // anything it can't establish is shown as unknown, never as a default.
+    const src = d.power_source || 'unknown';
+    if (src === 'generator') {
       ps.className = 'power-source power-generator';
       ps.textContent = 'Home power provided by Generator';
       gt.style.display = 'block';
@@ -1471,15 +1475,20 @@ async function poll() {
         document.getElementById('gen-started').textContent = new Date(d.gen_started_at).toLocaleTimeString();
       }
       document.getElementById('gen-duration').textContent = fmtDuration(d.gen_duration_s);
-    } else if (mode === 'exercise') {
+    } else if (src === 'utility' && mode === 'exercise') {
       ps.className = 'power-source power-generator';
       ps.textContent = 'Exercise in Progress';
       gt.style.display = 'none';
-    } else {
+    } else if (src === 'utility') {
       ps.className = 'power-source power-utility';
       ps.textContent = 'Home power provided by Utility';
       gt.style.display = 'none';
+    } else {
+      ps.className = 'power-source power-unknown';
+      ps.textContent = 'Power source unknown — ' + (d.power_source_reason || 'no data');
+      gt.style.display = 'none';
     }
+    ps.title = d.power_source_reason || '';
 
     // Gauges — pass raw value (undefined/null triggers the gauge's
     // internal no-data overlay rather than showing a bogus 0).
