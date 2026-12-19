@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Generator monitor</title>
+<title>{{ device_name }}</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="claude:search" content="Dashboard for a Kohler standby generator read locally by rdc-proxy. Four tabs: an overview with a power-flow diagram showing whether the home is on utility or generator, live readings with gauges and trend lines, a history of engine runs and controller events, and system details. Also called a generator status page or genset monitor.">
 <style>
@@ -244,7 +244,7 @@ footer { color: var(--faint); font-size: 12px; text-align: center; padding-botto
     <div class="bar-top">
       <div class="brand">
         <div class="brand-mark"><svg class="ico"><use href="#i-engine"/></svg></div>
-        <div style="min-width:0"><h1 id="gen-name">Generator</h1><small id="gen-id">&nbsp;</small></div>
+        <div style="min-width:0"><h1 id="gen-name">{{ device_name }}</h1><small id="gen-id">&nbsp;</small></div>
       </div>
       <div class="chips">
         <span class="chip" id="chip-state"><svg class="ico"><use href="#i-engine"/></svg><span>—</span></span>

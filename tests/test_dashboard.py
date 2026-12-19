@@ -61,3 +61,12 @@ def test_pi_health_returns_dict_shape():
     h = pi_health()
     for k in ("cpu_temp_c", "load1", "load5", "load15", "disk_free_gb", "disk_total_gb"):
         assert k in h
+
+
+def test_dashboard_is_named_after_the_generator(isolated_cfg):
+    from rdc_proxy import web
+    isolated_cfg["mqtt"] = {**isolated_cfg.get("mqtt", {}), "device_name": "Kohler Gen <H1>"}
+    html = web.app.test_client().get("/").get_data(as_text=True)
+    assert '<h1 id="gen-name">Kohler Gen &lt;H1&gt;</h1>' in html and "<title>Kohler Gen &lt;H1&gt;</title>" in html
+    isolated_cfg["mqtt"]["device_name"] = ""
+    assert '<h1 id="gen-name">Generator</h1>' in web.app.test_client().get("/").get_data(as_text=True)

@@ -270,7 +270,14 @@ def index():
     # dashboard_version is baked into the served HTML. If the user's browser
     # has a stale cached copy, the dashboard version shown in the UI will
     # lag behind the /api/status version — an immediate visible tell.
-    return render_template("status.html", dashboard_version=__version__, login_enabled=AUTH is not None)
+    return render_template("status.html", dashboard_version=__version__, login_enabled=AUTH is not None,
+                           device_name=_device_name())
+
+
+def _device_name():
+    """The generator's name: the same `device_name` Home Assistant shows."""
+    name = (CFG.get("mqtt") or {}).get("device_name")
+    return str(name).strip() if name and str(name).strip() else "Generator"
 
 
 @app.route("/api/status")
