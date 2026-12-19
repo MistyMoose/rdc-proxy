@@ -194,10 +194,20 @@ def test_only_values_seen_to_work_are_sent(wire):
     assert wire.sent == []
 
 
-def test_unconfirmed_and_disconnected_are_reported(wire):
+def test_unconfirmed_and_disconnected_are_reported(wire, monkeypatch):
     wire.echo = False
-    out = control.send("exercise_type", 1, timeout=0.3)
-    assert out["ok"] is False and "did not report" in out["result"]
+    monkeypatch.setattr(control, "LATE_CONFIRM_S", 0.4)
+    out = control.send("exercise_type", 1, timeout=0.2)
+    assert out["ok"] is False and out["pending"] and "waiting" in out["result"]
+    time.sleep(0.8)
+    assert "did not report" in control.LOG[-1]["result"]         # gave up after the longer wait
+
+    monkeypatch.setattr(control, "LATE_CONFIRM_S", 3)
+    out = control.send("exercise_type", 2, timeout=0.2)           # the report arrives late
+    assert out["pending"]
+    STATE.ingest_buffer(_frame(0x0E12, struct.pack("<I", 2)))
+    time.sleep(0.4)
+    assert control.LOG[-1]["ok"] and control.LOG[-1]["result"].startswith("confirmed by the controller after")
     control.detach(wire)
     with pytest.raises(control.ControlError):
         control.send("exercise_type", 1, timeout=0.2)

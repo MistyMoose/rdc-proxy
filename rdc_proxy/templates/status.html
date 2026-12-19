@@ -768,7 +768,7 @@ async function ctlSend(path, body) {
 async function ctlPost(path, body, okMsg) {
   if (SAMPLE) return toast("Controls work on the live dashboard.");
   ctlBusy = true; toast("Sending…");
-  try { const j = await ctlSend(path, body); toast(j.error ? j.error : j.ok ? okMsg : sentence(j.result || "Sent, but not confirmed")); }
+  try { const j = await ctlSend(path, body); toast(j.error ? j.error : j.ok ? okMsg : j.pending ? "Sent. The controller has not confirmed yet; the list at the bottom of this page updates when it does." : sentence(j.result || "Sent, but not confirmed")); }
   catch (e) { toast("Could not reach the proxy."); }
   ctlBusy = false; loadControl();
 }
@@ -787,15 +787,16 @@ $("ex-form").addEventListener("submit", async e => {
   if (SAMPLE) return toast("Controls work on the live dashboard.");
   if (!confirm("Send to the generator:\n\n" + changes.map(ch => `${CT_NAME[ch[0]]}: ${ch[2]}`).join("\n"))) return;
   ctlBusy = true; $("ex-save").disabled = true; toast("Sending…");
-  let failed = "";
+  let failed = "", pendingAny = false;
   try {
     for (const [setting, value] of changes) {
       const j = await ctlSend("/api/control/set", { setting, value });
-      if (j.error || !j.ok) { failed = `${CT_NAME[setting]}: ${j.error || sentence(j.result)}`; break; }
+      if (j.error) { failed = `${CT_NAME[setting]}: ${j.error}`; break; }
+      if (!j.ok) pendingAny = true;
     }
   } catch (err) { failed = "Could not reach the proxy."; }
   ctlBusy = false; $("ex-save").disabled = false;
-  toast(failed || (changes.length > 1 ? "All changes confirmed by the controller" : "Confirmed by the controller"));
+  toast(failed || (pendingAny ? "Sent. The controller has not confirmed everything yet; the list at the bottom of this page updates when it does." : changes.length > 1 ? "All changes confirmed by the controller" : "Confirmed by the controller"));
   if (failed) loadControl(); else exClose();
 });
 $("ct-sync").addEventListener("click", () => { if (confirm("Set the controller clock to the current time?")) ctlPost("/api/control/clock-sync", {}, "Clock set and confirmed"); });

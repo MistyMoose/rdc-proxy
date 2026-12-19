@@ -122,22 +122,41 @@ def _write(message):
         writer.write(message)
 
 
-def _confirmed(field, want, started, timeout, is_time):
+LATE_CONFIRM_S = 90          # keep watching this long after the request has returned
+
+
+def _matches(field, want, started):
+    """Has the controller reported `want` for `field` since `started`?"""
+    if STATE.value_timestamps.get(field, 0) < started:
+        return False
+    got = STATE.values.get(field)
+    if field == "timestamp":
+        # The clock keeps running, so compare what it reads now with real time
+        # now, not with the instant that was sent.
+        drift = clock_drift_s()
+        return drift is not None and abs(drift) <= 3
+    return got == want
+
+
+def _confirmed(field, want, started, timeout):
     deadline = time.time() + timeout
     while True:
-        if STATE.value_timestamps.get(field, 0) >= started:
-            got = STATE.values.get(field)
-            if is_time and field == "timestamp":
-                try:
-                    if abs((from_ticks(got) - from_ticks(want)).total_seconds()) <= timeout + 3:
-                        return True
-                except (OverflowError, ValueError, TypeError):
-                    pass
-            elif got == want:
-                return True
+        if _matches(field, want, started):
+            return True
         if time.time() >= deadline:
             return False
         time.sleep(0.1)
+
+
+def _watch_late(entry, field, want, started):
+    """Some reports arrive well after the request has returned (seen on one
+    controller's clock). Keep watching and update the log entry."""
+    if _confirmed(field, want, started, LATE_CONFIRM_S):
+        entry["ok"] = True
+        entry["result"] = f"confirmed by the controller after {round(time.time() - started)} s"
+    else:
+        entry["result"] = f"sent, but the controller did not report the new value within {LATE_CONFIRM_S} s"
+    print(f"[control] {entry['source']}: {entry['setting']} = {entry['value']} -> {entry['result']}", flush=True)
 
 
 def send(setting, value, source="dashboard", timeout=6.0):
@@ -177,11 +196,14 @@ def send(setting, value, source="dashboard", timeout=6.0):
             entry["result"] = "not sent: " + str(e)
             LOG.append(entry)
             raise
-        ok = _confirmed(field, value, started, timeout, vlen == 8)
-        entry["result"] = "confirmed by the controller" if ok else "sent, but the controller did not report the new value"
+        ok = _confirmed(field, value, started, timeout)
+        entry["ok"] = ok
+        entry["result"] = "confirmed by the controller" if ok else "sent; waiting for the controller to confirm"
         LOG.append(entry)
         print(f"[control] {source}: {setting} = {shown} -> {entry['result']}", flush=True)
-        return {"ok": ok, **entry}
+        if not ok:
+            threading.Thread(target=_watch_late, args=(entry, field, value, started), daemon=True).start()
+        return {**entry, "pending": not ok}
 
 
 def sync_clock(source="dashboard"):
@@ -192,7 +214,7 @@ def sync_clock(source="dashboard"):
     out = send("clock", now, source=source)
     out["drift_before_s"] = before
     clock_sync["last_sync"] = time.time()
-    clock_sync["last_result"] = out["result"]
+    clock_sync["last_result"] = f"clock set (it was {before:+.1f} s off)" if before is not None else "clock set"
     return out
 
 
