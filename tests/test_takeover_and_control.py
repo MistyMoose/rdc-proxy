@@ -288,3 +288,30 @@ def test_return_countdown_only_when_there_is_a_cloud_to_return_to(isolated_cfg):
         assert web._cloud_return_in() is None                  # set to never
     finally:
         STATE.proxy_mode, STATE.local_since, STATE.cloud_reachable_ip = "proxy", None, None
+
+
+def test_clock_set_that_lands_late_is_sent_again(isolated_cfg, monkeypatch):
+    """H2, 2026-12-19: the controller applied the clock 9 s after it was sent."""
+    from datetime import timedelta
+    isolated_cfg["controller_timezone"] = "America/New_York"
+    monkeypatch.setattr(control, "CLOCK_RETRY_AFTER_S", 0.5)
+    control.LOG.clear()
+
+    class LateWire:
+        sent = 0
+        def write(self, msg):
+            LateWire.sent += 1
+            behind = 9 if LateWire.sent == 1 else 0          # first one lands 9 s stale
+            now = control.controller_now() - timedelta(seconds=behind)
+            STATE.ingest_buffer(_frame(0x05DC, struct.pack("<q", control.to_ticks(now))))
+    w = LateWire()
+    control.attach(w)
+    try:
+        out = control.sync_clock()
+        assert out["pending"]
+        time.sleep(1.2)
+        assert LateWire.sent == 2
+        assert "set again" in control.LOG[0]["result"] and control.LOG[1]["ok"]
+        assert abs(control.clock_drift_s()) < 3
+    finally:
+        control.detach(w)

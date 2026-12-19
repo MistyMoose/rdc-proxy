@@ -42,7 +42,8 @@ EXERCISE_TYPES = {0: "None (no scheduled exercise)", 1: "Unloaded, full speed", 
                   3: "Loaded, full speed", 4: "Eco"}
 EXERCISE_INTERVALS = {5: "Weekly", 6: "Every two weeks", 7: "Monthly"}
 
-_session = {"writer": None, "loop": None}
+_session = {"writer": None, "loop": None, "since": 0.0}
+SETTLE_S = 120               # a controller that has just connected is busy sending its history
 _lock = threading.Lock()
 LOG = collections.deque(maxlen=30)        # newest last
 clock_sync = {"last_check": None, "last_sync": None, "last_result": ""}
@@ -95,6 +96,7 @@ def clock_drift_s():
 
 def attach(writer):
     _session["writer"] = writer
+    _session["since"] = time.time()
     try:
         _session["loop"] = asyncio.get_running_loop()
     except RuntimeError:
@@ -148,9 +150,25 @@ def _confirmed(field, want, started, timeout):
         time.sleep(0.1)
 
 
+CLOCK_RETRY_AFTER_S = 20     # a clock set that landed late leaves the clock behind; set it once more
+
+
 def _watch_late(entry, field, want, started):
-    """Some reports arrive well after the request has returned (seen on one
-    controller's clock). Keep watching and update the log entry."""
+    """Some reports arrive well after the request has returned. Seen on
+    2026-12-19: a controller that had just reconnected applied a clock set
+    about 9 s after it was sent, which left its clock 9 s slow. Keep
+    watching, update the log entry, and for the clock send once more if it
+    is still off."""
+    if field == "timestamp" and not _confirmed(field, want, started, CLOCK_RETRY_AFTER_S):
+        drift, now = clock_drift_s(), controller_now()
+        if drift is not None and now is not None and connected():
+            entry["result"] = f"the controller applied it late (clock still {drift:+.0f} s off); set again"
+            print(f"[control] {entry['source']}: clock still {drift:+.1f} s off after {CLOCK_RETRY_AFTER_S} s; setting again", flush=True)
+            try:
+                send("clock", now, source=entry["source"])
+            except ControlError as e:
+                entry["result"] += f" ({e})"
+            return
     if _confirmed(field, want, started, LATE_CONFIRM_S):
         entry["ok"] = True
         entry["result"] = f"confirmed by the controller after {round(time.time() - started)} s"
@@ -229,6 +247,8 @@ async def clock_sync_task(poll_s=60, min_drift_s=2.0):
             hours = float(CFG.get("clock_sync_hours") or 0)
             if hours <= 0 or not CFG.get("controls") or not connected():
                 continue
+            if time.time() - _session["since"] < SETTLE_S:
+                continue                      # just connected: let it settle first
             last = clock_sync["last_check"]
             if last is not None and time.time() - last < hours * 3600:
                 continue
