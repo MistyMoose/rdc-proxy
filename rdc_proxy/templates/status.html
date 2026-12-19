@@ -194,6 +194,11 @@ form.settings label { display: grid; gap: 5px; font-size: 13px; font-weight: 600
 form.settings input { padding: 8px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); font-weight: 500; }
 form.settings .actions { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--surface); padding: 10px 16px; border-radius: 10px; font-weight: 600; font-size: 14px; z-index: 20; box-shadow: var(--shadow); max-width: calc(100% - 32px); }
+.ctl { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px 12px; align-items: center; }
+.ctl label { color: var(--muted); font-weight: 600; font-size: 13.5px; }
+.ctl select, .ctl input { padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); min-width: 0; width: 100%; }
+.btn:disabled, .ctl select:disabled, .ctl input:disabled { opacity: .5; cursor: not-allowed; }
+@media (max-width: 480px) { .ctl { grid-template-columns: minmax(0, 1fr) auto; } .ctl label { grid-column: 1 / -1; margin-bottom: -6px; } }
 footer { color: var(--faint); font-size: 12px; text-align: center; padding-bottom: 24px; font-family: var(--mono); }
 </style>
 </head>
@@ -224,6 +229,7 @@ footer { color: var(--faint); font-size: 12px; text-align: center; padding-botto
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.200 1.900 7 5.500"/></symbol>
   <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.500 17a8.500 8.500 0 1 1 15 0"/><path d="m12 13 4-5"/></symbol>
   <symbol id="i-hash" viewBox="0 0 24 24"><path d="M9 4 7 20M17 4l-2 16M4.500 9h16M3.500 15h16"/></symbol>
+  <symbol id="i-remote" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="3"/><circle cx="12" cy="8" r="1.8"/><path d="M10 13h4M10 16.500h4"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1"/><path d="M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1"/></symbol>
 </defs></svg>
 
@@ -245,6 +251,7 @@ footer { color: var(--faint); font-size: 12px; text-align: center; padding-botto
     <nav class="tabs" role="tablist" aria-label="Sections">
       <button class="tab" role="tab" data-tab="overview"><svg class="ico"><use href="#i-home"/></svg>Overview</button>
       <button class="tab" role="tab" data-tab="live"><svg class="ico"><use href="#i-pulse"/></svg>Live</button>
+      <button class="tab" role="tab" data-tab="control"><svg class="ico"><use href="#i-remote"/></svg>Control</button>
       <button class="tab" role="tab" data-tab="history"><svg class="ico"><use href="#i-clock"/></svg>History</button>
       <button class="tab" role="tab" data-tab="system"><svg class="ico"><use href="#i-cog"/></svg>System</button>
     </nav>
@@ -313,6 +320,37 @@ footer { color: var(--faint); font-size: 12px; text-align: center; padding-botto
       <p class="note" style="margin-top:12px">The controller reports a reading only when it changes, so a flat stretch means it held steady.</p></div>
   </section>
 
+  <!-- ═════ Control ═════ -->
+  <section id="tab-control" class="grid" hidden>
+    <div class="alert info" id="ct-off" hidden><svg class="ico"><use href="#i-info"/></svg><div id="ct-off-msg"></div></div>
+    <div class="alert warn" id="ct-nolink" hidden><svg class="ico"><use href="#i-alert"/></svg><div>The generator is not connected. <span>Settings can be sent once it reconnects.</span></div></div>
+    <div class="grid g2">
+      <div class="card"><h2><svg class="ico"><use href="#i-cal"/></svg>Exercise schedule</h2>
+        <div class="ctl">
+          <label for="ct-type">Type</label><select id="ct-type"></select><button class="btn" data-set="exercise_type" data-from="ct-type">Apply</button>
+          <label for="ct-int">Repeats</label><select id="ct-int"></select><button class="btn" data-set="exercise_interval" data-from="ct-int">Apply</button>
+          <label for="ct-dur">Length</label><select id="ct-dur"></select><button class="btn" data-set="exercise_duration" data-from="ct-dur">Apply</button>
+          <label for="ct-next">Next exercise</label><input id="ct-next" type="datetime-local" step="60"><button class="btn" data-set="next_exercise" data-from="ct-next">Apply</button>
+        </div>
+        <p class="note" style="margin-top:12px">Each change is sent the way the Kohler app sends it, and the controller's own report is what updates this page. Eco runs a fixed 90 seconds, so Length does not apply to it. Choosing "None scheduled" removes the scheduled exercise.</p></div>
+      <div class="grid" style="align-content:start">
+        <div class="card"><h2><svg class="ico"><use href="#i-clock"/></svg>Controller clock</h2>
+          <div class="rows" id="ct-clock"></div>
+          <div class="ctl" style="margin-top:12px">
+            <label for="ct-auto">Automatic sync</label>
+            <select id="ct-auto"><option value="0">Off</option><option value="6">Every 6 hours</option><option value="24">Daily</option><option value="168">Weekly</option></select>
+            <button class="btn primary" id="ct-sync">Sync now</button>
+          </div>
+          <p class="note" style="margin-top:12px">Automatic sync checks at the chosen interval and sets the clock only when it is off by 2 seconds or more.</p></div>
+        <div class="card"><h2><svg class="ico"><use href="#i-link"/></svg>Kohler cloud</h2>
+          <div class="rows" id="ct-cloud"></div>
+          <div style="margin-top:12px"><button class="btn" id="ct-return" hidden>Reconnect to Kohler cloud</button></div>
+          <p class="note" id="ct-cloud-note" style="margin-top:12px"></p></div>
+      </div>
+    </div>
+    <div class="card"><h2><svg class="ico"><use href="#i-sliders"/></svg>Sent from this dashboard</h2><div id="ct-log"><p class="note">Nothing sent yet.</p></div></div>
+  </section>
+
   <!-- ═════ History ═════ -->
   <section id="tab-history" class="grid" hidden>
     <div class="card"><h2><svg class="ico"><use href="#i-run"/></svg>Engine runs</h2>
@@ -352,6 +390,7 @@ footer { color: var(--faint); font-size: 12px; text-align: center; padding-botto
         <label>Seconds between internet checks<input id="s-interval" name="internet_check_interval_s" type="number" min="5" inputmode="numeric"></label>
         <label>Seconds of silence before the link counts as down<input id="s-silence" name="power_source_max_age_s" type="number" min="10" inputmode="numeric"></label>
         <label>Engine hours between oil-check reminders<input id="s-oil" name="oil_check_runtime_hours" type="number" min="1" inputmode="numeric"></label>
+        <label>Controller time zone (for example America/New_York)<input id="s-tz" name="controller_timezone" type="text" autocomplete="off"></label>
         <label>Cloud server name<input id="s-cloud" name="cloud_dns" type="text" autocomplete="off"></label>
         <label>Generator controller address<input id="s-rdc" name="rdc_ip" type="text" autocomplete="off"></label>
         <div class="actions"><button class="btn primary" type="submit">Save settings</button><span class="note" id="s-msg"></span></div>
@@ -410,8 +449,8 @@ function until(d, nowWall) {
 
 const STATE = { standby: ["Standby", "ok"], exercise: ["Exercising", "warn"], running: ["Running", "warn"], off: ["Off", "crit"], unknown: ["Unknown", "idle"] };
 const SOURCE = { utility: ["Utility power", "ok"], generator: ["Generator power", "warn"], unknown: ["Source unknown", "idle"] };
-const EX_MODE = { 0: "Off", 1: "Unloaded, full speed", 2: "Unloaded", 3: "Loaded, full speed" };
-const EX_INT = { 5: "Weekly", 6: "Every two weeks" };
+const EX_MODE = { 0: "None scheduled", 1: "Unloaded, full speed", 2: "Unloaded cycle", 3: "Loaded, full speed", 4: "Eco" };
+const EX_INT = { 5: "Weekly", 6: "Every two weeks", 7: "Monthly" };
 const ATS = { 1: "Utility", 2: "Generator" };
 const SRC_AVAIL = { 0: "None", 1: "Utility", 2: "Generator", 3: "Utility and generator" };
 const SHED = [["loadShed_HVAC_A", "HVAC A"], ["loadShed_HVAC_B", "HVAC B"], ["loadShed_Load_A", "Load A"], ["loadShed_Load_B", "Load B"], ["loadShed_Load_C", "Load C"], ["loadShed_Load_D", "Load D"]];
@@ -663,14 +702,83 @@ async function loadTrends() {
   }).join("");
 }
 
+/* ── Control ── */
+let ctl = null, ctlBusy = false;
+function fillSelect(id, map, current, force) {
+  const el = $(id);
+  if (!el.options.length) el.innerHTML = Object.entries(map).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("");
+  if ((force || document.activeElement !== el) && current != null && !el.dataset.dirty) el.value = String(current);
+}
+async function loadControl(force) {
+  if (ctlBusy) return;
+  let c; try { c = await api("/api/control"); } catch (e) { return; }
+  ctl = c;
+  $("ct-off").hidden = c.enabled; $("ct-off-msg").textContent = c.reason || "";
+  $("ct-nolink").hidden = !c.enabled || c.connected;
+  const can = c.enabled && c.connected;
+  fillSelect("ct-type", c.types || {}, c.exercise_type, force);
+  fillSelect("ct-int", c.intervals || {}, c.exercise_interval, force);
+  fillSelect("ct-dur", Object.fromEntries((c.durations || []).map(d => [d, d + " minutes"])), c.exercise_duration, force);
+  const nx = $("ct-next");
+  if ((force || document.activeElement !== nx) && c.next_exercise && !nx.dataset.dirty) nx.value = c.next_exercise.slice(0, 16);
+  document.querySelectorAll("#tab-control [data-set], #tab-control .ctl select, #tab-control .ctl input, #ct-sync").forEach(el => { el.disabled = !can; });
+  $("ct-auto").disabled = !c.enabled; if (document.activeElement !== $("ct-auto")) $("ct-auto").value = String(c.clock_sync_hours || 0);
+  const drift = c.clock_drift_s, cs = c.clock_sync || {};
+  $("ct-clock").innerHTML =
+    row("Controller time", c.controller_clock ? esc(wall(fromIso(c.controller_clock))) : "—") +
+    row("Compared with real time", drift == null ? "—" : Math.abs(drift) < 1 ? "On time" : `${nf(Math.abs(drift), 0)} s ${drift > 0 ? "fast" : "slow"}`,
+        c.controller_timezone ? "time zone " + c.controller_timezone : 'set "controller_timezone" under System, Proxy settings, to compare and sync') +
+    row("Last automatic check", cs.last_check ? esc(ago(Date.now() / 1000 - cs.last_check)) : "—", cs.last_check ? (cs.last_result || "") : "");
+  const local = c.proxy_mode === "local";
+  $("ct-cloud").innerHTML = row("Generator is talking to", !c.connected ? "Nothing (not connected)" : local ? "This proxy only" : "The Kohler cloud, through this proxy",
+    local && c.local_since_s != null ? "for " + dur(c.local_since_s) : "");
+  $("ct-return").hidden = !(local && c.connected); $("ct-return").disabled = !c.enabled;
+  $("ct-cloud-note").textContent = local
+    ? "While served locally, readings and controls here keep working but the Kohler app shows the generator offline. Reconnecting ends this session; the generator normally comes back through the cloud within seconds."
+    : "If the internet or the Kohler cloud drops, this proxy keeps the generator connected and carries on locally.";
+  const log = c.log || [];
+  $("ct-log").innerHTML = log.length ? `<div class="rows">` + log.map(e => row(`${CT_NAME[e.setting] || e.setting} → ${ctValue(e)}`, esc(sentence(e.result)), `${ago(Date.now() / 1000 - e.time)} · ${e.source === "auto" ? "automatic" : "from the dashboard"}`)).join("") + `</div>` : `<p class="note">Nothing sent yet.</p>`;
+}
+const CT_NAME = { exercise_type: "Exercise type", exercise_interval: "Repeats", exercise_duration: "Length", next_exercise: "Next exercise", clock: "Clock" };
+const ctValue = e => esc(e.setting === "exercise_type" ? (EX_MODE[e.value] || e.value) : e.setting === "exercise_interval" ? (EX_INT[e.value] || e.value) : e.setting === "exercise_duration" ? e.value + " min" : wall(fromIso(String(e.value).replace(" ", "T"))));
+async function ctlPost(path, body, okMsg) {
+  if (SAMPLE) return toast("Controls work on the live dashboard.");
+  ctlBusy = true; toast("Sending…");
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    if (r.status === 401) { window.location = "/login"; return; }
+    const j = await r.json();
+    toast(j.error ? j.error : j.ok ? okMsg : (j.result || "Sent, but not confirmed"));
+  } catch (e) { toast("Could not reach the proxy."); }
+  ctlBusy = false;
+  document.querySelectorAll("#tab-control [data-dirty]").forEach(el => delete el.dataset.dirty);
+  loadControl(true);
+}
+$("tab-control").addEventListener("change", e => { if (e.target.matches(".ctl select, .ctl input") && e.target.id !== "ct-auto") e.target.dataset.dirty = "1"; });
+$("tab-control").addEventListener("click", e => {
+  const b = e.target.closest("[data-set]"); if (!b || b.disabled) return;
+  const el = $(b.dataset.from), setting = b.dataset.set, value = el.value;
+  if (!value) return toast("Choose a value first.");
+  const label = setting === "next_exercise" ? wall(fromIso(value + ":00")) : el.selectedOptions ? el.selectedOptions[0].textContent : value;
+  if (!confirm(`Send to the generator: ${CT_NAME[setting]} → ${label}?`)) return;
+  ctlPost("/api/control/set", { setting, value: setting === "next_exercise" ? value : Number(value) }, "Confirmed by the controller");
+});
+$("ct-sync").addEventListener("click", () => { if (confirm("Set the controller clock to the current time?")) ctlPost("/api/control/clock-sync", {}, "Clock set and confirmed"); });
+$("ct-return").addEventListener("click", () => { if (confirm("End the local session so the generator reconnects through the Kohler cloud?")) ctlPost("/api/control/cloud-return", {}, "Reconnecting"); });
+$("ct-auto").addEventListener("change", async () => {
+  if (SAMPLE) return toast("Settings save on the live dashboard.");
+  try { await fetch("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clock_sync_hours: Number($("ct-auto").value) }) }); toast("Automatic sync saved"); } catch (e) { toast("Could not save."); }
+});
+
 /* ── Tabs, theme, events ── */
-const TABS = ["overview", "live", "history", "system"];
+const TABS = ["overview", "live", "control", "history", "system"];
 function show(tab) {
   if (!TABS.includes(tab)) tab = "overview";
   for (const t of TABS) $("tab-" + t).hidden = t !== tab;
   document.querySelectorAll(".tab").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
   if (tab === "overview") { loadRuns(); loadRecent(); }
   if (tab === "live") loadTrends();
+  if (tab === "control") loadControl(true);
   if (tab === "history") { loadRuns(); loadEvents(false); }
   if (tab === "system") loadSystem();
   window.scrollTo(0, 0);
@@ -719,7 +827,7 @@ show(location.hash.slice(1));
 poll();
 if (!SAMPLE) {
   setInterval(poll, 2000);
-  setInterval(() => { const t = current(); if (t === "live") loadTrends(); }, 5000);
+  setInterval(() => { const t = current(); if (t === "live") loadTrends(); if (t === "control") loadControl(false); }, 5000);
   setInterval(() => { const t = current(); if (t === "overview") { loadRuns(); loadRecent(); } if (t === "system") loadSystem(); }, 30000);
 }
 {% endraw %}</script>

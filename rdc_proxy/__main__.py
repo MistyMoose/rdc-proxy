@@ -8,6 +8,7 @@ from rdc_proxy.config import CFG, load_config
 from rdc_proxy.dashboard import collect_traffic
 from rdc_proxy.mqtt import start_mqtt_publisher
 from rdc_proxy.cloudlog import start_cloud_log
+from rdc_proxy.control import clock_sync_task
 from rdc_proxy.paramlog import start_param_log
 from rdc_proxy.persist import start_event_log, start_value_persistence
 from rdc_proxy.plugins import load_plugins
@@ -39,6 +40,7 @@ async def main():
     start_cloud_log(CFG)
 
     asyncio.create_task(internet_monitor())
+    asyncio.create_task(clock_sync_task())
     await asyncio.sleep(2)
 
     if not STATE.internet_up and not have_handshake():

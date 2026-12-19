@@ -91,6 +91,21 @@ Changes from upstream:
   (default 60) bounds how long the proxy keeps a session whose cloud side has
   stopped answering; the kernel's own limit is about 15 minutes. The session
   is then ended so the generator reconnects and is served locally.
+- **Local takeover.** If the cloud side of a session fails or the internet
+  drops, the generator's connection is kept and the proxy carries on receiving
+  its data (`"local_takeover": true`). The cloud sends nothing during a normal
+  session, so there is nothing to answer. The local session is ended, and the
+  generator reconnects through to the cloud, once the internet has been stable
+  for `cloud_return_after_s` (default: `internet_stable_before_proxy_s`; 0 =
+  never) or when "Reconnect to Kohler cloud" is pressed on the Control tab.
+- **Controls (off by default).** With `"controls": true` and `"web_login":
+  true`, the Control tab can set the exercise type, interval, length and next
+  time, and set the controller clock, by sending the same messages the Kohler
+  cloud sends. Only values the Kohler app has been seen to send are accepted.
+  Engine start/stop is not offered. `clock_sync_hours` sets the clock
+  automatically when it has drifted 2 s or more; it needs
+  `controller_timezone`. Everything sent is recorded in `cloud-log.csv` as
+  `proxy->rdc`.
 - **Parameter change log.** With `"param_log": true`, every value change
   (mapped or not) is appended to `<config_dir>/param-log.csv`, rotated once at
   `param_log_max_mb` (default 20), downloadable at `/param-log.csv`.

@@ -4,7 +4,7 @@ import hmac
 import os
 import secrets
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from urllib.parse import quote, urlsplit
 
 from flask import Flask, Response, jsonify, redirect, render_template, request, send_file, session
@@ -18,7 +18,8 @@ from rdc_proxy.config import (
     VISIBILITY_DEFAULTS,
     save_config,
 )
-from rdc_proxy import history
+from rdc_proxy import control, history
+from rdc_proxy.proxy import request_cloud_return
 from rdc_proxy.dashboard import get_dashboard_state, pi_health, snapshot_decoded
 from rdc_proxy.cloudlog import cloud_log_path
 from rdc_proxy.paramlog import param_log_path
@@ -378,6 +379,8 @@ _SETTABLE = {
     "power_source_max_age_s",
     "rdc_ip",
     "cloud_dns",
+    "clock_sync_hours",
+    "controller_timezone",
 }
 
 # Per-gauge fields the UI can edit. `min`/`max` are the scale; `green`/`yellow`
@@ -500,6 +503,90 @@ def api_config():
     if updated:
         save_config()
     return jsonify({"ok": True, "updated": updated})
+
+
+# ── Controls: settings sent to the generator ──────────────────────────────
+def _controls_state():
+    """(enabled, reason shown when not)."""
+    if not CFG.get("controls"):
+        return False, 'Controls are off. Add "controls": true to /etc/rdc-proxy/config.json and restart the service.'
+    if AUTH is None:
+        return False, 'Controls need the dashboard login. Add "web_login": true to the config and restart.'
+    return True, ""
+
+
+def _iso(ticks):
+    try:
+        return control.from_ticks(ticks).isoformat(timespec="seconds") if ticks else None
+    except (OverflowError, ValueError, TypeError):
+        return None
+
+
+@app.route("/api/control")
+def api_control():
+    enabled, reason = _controls_state()
+    v = STATE.values
+    return jsonify({
+        "enabled": enabled, "reason": reason,
+        "connected": control.connected(),
+        "proxy_mode": STATE.proxy_mode,
+        "local_since_s": round(time.time() - STATE.local_since) if STATE.local_since else None,
+        "exercise_type": v.get("exerciseMode"),
+        "exercise_interval": v.get("exerciseInterval"),
+        "exercise_duration": v.get("exerciseDurationMin"),
+        "next_exercise": _iso(v.get("nextExerciseTime")),
+        "controller_clock": _iso(v.get("timestamp")),
+        "clock_drift_s": control.clock_drift_s(),
+        "controller_timezone": CFG.get("controller_timezone") or "",
+        "clock_sync_hours": CFG.get("clock_sync_hours") or 0,
+        "clock_sync": dict(control.clock_sync),
+        "types": control.EXERCISE_TYPES, "intervals": control.EXERCISE_INTERVALS,
+        "durations": sorted(control.SETTINGS["exercise_duration"][3]),
+        "log": list(control.LOG)[::-1],
+    })
+
+
+def _control_action(fn):
+    enabled, reason = _controls_state()
+    if not enabled:
+        return jsonify({"ok": False, "error": reason}), 403
+    try:
+        return jsonify(fn())
+    except control.ControlError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+
+@app.route("/api/control/set", methods=["POST"])
+def api_control_set():
+    data = request.get_json(silent=True) or {}
+    setting, value = data.get("setting"), data.get("value")
+
+    def go():
+        if setting == "clock":
+            raise control.ControlError("Use the clock sync action.")
+        val = value
+        if setting == "next_exercise":
+            try:
+                val = datetime.fromisoformat(str(value))
+            except ValueError:
+                raise control.ControlError("That is not a date and time.")
+        return control.send(setting, val)
+    return _control_action(go)
+
+
+@app.route("/api/control/clock-sync", methods=["POST"])
+def api_control_clock_sync():
+    return _control_action(control.sync_clock)
+
+
+@app.route("/api/control/cloud-return", methods=["POST"])
+def api_control_cloud_return():
+    def go():
+        if STATE.proxy_mode != "local" or not control.connected():
+            raise control.ControlError("The generator is not being served locally right now.")
+        request_cloud_return()
+        return {"ok": True}
+    return _control_action(go)
 
 
 def run_web():

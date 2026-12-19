@@ -10,7 +10,7 @@ import asyncio
 import socket
 import time
 
-from rdc_proxy import cloudlog
+from rdc_proxy import cloudlog, control
 from rdc_proxy.config import CFG
 from rdc_proxy.state import HANDSHAKE, STATE, have_handshake, save_handshake
 
@@ -84,19 +84,30 @@ async def read_exactly(reader, n, timeout=30):
 
 
 async def forward_and_tap(src_reader, dst_writer, tap_fn, label=""):
-    try:
-        while True:
+    """Copy src to dst until one side stops. Returns why: "src_closed" (the
+    source ended cleanly), "src_error" or "dst_error"."""
+    while True:
+        try:
             data = await src_reader.read(8192)
-            if not data:
-                break
-            if tap_fn:
-                tap_fn(data)
+        except asyncio.CancelledError:
+            return "cancelled"
+        except Exception as e:
+            if not isinstance(e, ConnectionError):
+                print(f"[forward:{label}] error: {e}", flush=True)
+            return "src_error"
+        if not data:
+            return "src_closed"
+        if tap_fn:
+            tap_fn(data)
+        try:
             dst_writer.write(data)
             await dst_writer.drain()
-    except (ConnectionError, asyncio.CancelledError):
-        pass
-    except Exception as e:
-        print(f"[forward:{label}] error: {e}", flush=True)
+        except asyncio.CancelledError:
+            return "cancelled"
+        except Exception as e:
+            if not isinstance(e, ConnectionError):
+                print(f"[forward:{label}] error: {e}", flush=True)
+            return "dst_error"
 
 
 def harden_cloud_socket(sock, dead_after_s):
@@ -140,6 +151,60 @@ async def cloud_watchdog(dead_after_s, poll_s=5):
             down_since = time.time()
         elif time.time() - down_since >= dead_after_s:
             return
+
+
+def request_cloud_return():
+    """Ask the current local session to end so the generator reconnects
+    through to the cloud (the dashboard's "Reconnect to Kohler cloud")."""
+    STATE.cloud_return_requested = True
+
+
+async def serve_locally(rdc_reader, why):
+    """Stand in for the cloud on an established session: keep receiving the
+    generator's data. The cloud sends nothing during a normal session
+    (recorded 2026-12-19), so there is nothing to answer.
+
+    Ends when the generator closes the connection, or when a return to the
+    cloud is asked for: by the dashboard button, or automatically once the
+    internet has been stable for `cloud_return_after_s` seconds. That
+    setting defaults to `internet_stable_before_proxy_s`; 0 means never, and
+    the generator then stays on the proxy until it reconnects by itself.
+    The automatic return is what has always happened a few minutes after a
+    proxy restart, and the generator reconnects within seconds of it.
+    Returns the reason."""
+    STATE.set_proxy_mode("local")
+    STATE.cloud_connected = False
+    STATE.cloud_return_requested = False
+    STATE.local_since = time.time()
+    print(f"[proxy] serving the generator locally ({why})", flush=True)
+    try:
+        while True:
+            try:
+                data = await asyncio.wait_for(rdc_reader.read(8192), timeout=5)
+            except asyncio.TimeoutError:
+                data = None
+            except (ConnectionError, OSError):
+                return "generator connection lost"
+            if data == b"":
+                return "generator closed the connection"
+            if data:
+                STATE.ingest_buffer(data)
+            if STATE.cloud_return_requested:
+                return "return to cloud requested"
+            after = CFG.get("cloud_return_after_s")
+            if after is None:
+                after = CFG.get("internet_stable_before_proxy_s", 300)
+            if (
+                after > 0
+                and STATE.internet_up
+                and STATE.internet_stable_since
+                and (time.time() - STATE.internet_stable_since) >= after
+                and check_cloud_reachable()
+            ):
+                return f"internet stable for {after} s"
+    finally:
+        STATE.cloud_return_requested = False
+        STATE.local_since = None
 
 
 # ── Connection lifecycle / mode dispatch ───────────────────────────────────
@@ -210,6 +275,7 @@ async def handle_rdc_connection(rdc_reader, rdc_writer):
         flush=True,
     )
     STATE.rdc_connected = True
+    control.attach(rdc_writer)
 
     try:
         stable_threshold = CFG.get("internet_stable_before_proxy_s", 300)
@@ -240,8 +306,13 @@ async def handle_rdc_connection(rdc_reader, rdc_writer):
                 print("[proxy] cloud unreachable despite internet — closing", flush=True)
                 rdc_writer.close()
     finally:
+        control.detach(rdc_writer)
         STATE.rdc_connected = False
         STATE.cloud_connected = False
+        try:
+            rdc_writer.close()            # explicit: do not leave it to garbage collection
+        except Exception:
+            pass
         print("[proxy] RDC connection ended", flush=True)
 
 
@@ -264,7 +335,8 @@ async def proxy_mode(rdc_reader, rdc_writer, cloud_ip, cloud_port=None):
     dead_after = CFG.get("cloud_dead_after_s", 60)
     harden_cloud_socket(cloud_writer.get_extra_info("socket"), dead_after)
     cloudlog.mark(f"start cloud={cloud_ip}:{cp}")
-    ended = "generator or cloud closed the connection"
+    ended = "handshake failed"
+    takeover = None
 
     try:
         cloud_greeting = await read_exactly(cloud_reader, 576, timeout=30)
@@ -279,6 +351,7 @@ async def proxy_mode(rdc_reader, rdc_writer, cloud_ip, cloud_port=None):
         if not rdc_response or len(rdc_response) != 576:
             print("[proxy] failed to read RDC response", flush=True)
             return
+        cloudlog.record("handshake-rdc", rdc_response)
         cloud_writer.write(rdc_response)
         await cloud_writer.drain()
 
@@ -311,29 +384,48 @@ async def proxy_mode(rdc_reader, rdc_writer, cloud_ip, cloud_port=None):
         done, pending = await asyncio.wait(
             [rdc_to_cloud, cloud_to_rdc, watchdog], return_when=asyncio.FIRST_COMPLETED
         )
-        if watchdog in done:
-            ended = f"no internet for {dead_after} s"
-            print(f"[proxy] cloud link dead ({ended}) — ending the session so the "
-                  "generator reconnects and is served locally", flush=True)
         for task in pending:
             task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        results = await asyncio.gather(rdc_to_cloud, cloud_to_rdc, watchdog, return_exceptions=True)
+        up, down = results[0], results[1]
 
+        # Who ended it? The generator leaving, or the cloud closing cleanly,
+        # is passed on as before. A cloud side that failed or went dead is
+        # not the generator's problem: keep its connection and stand in.
+        if rdc_to_cloud in done and up == "src_closed":
+            ended = "generator closed the connection"
+        elif rdc_to_cloud in done and up == "src_error":
+            ended = "generator connection lost"
+        elif cloud_to_rdc in done and down == "dst_error":
+            ended = "generator connection lost"
+        elif cloud_to_rdc in done and down == "src_closed" and STATE.internet_up:
+            ended = "cloud closed the connection"
+        else:
+            if watchdog in done:
+                why = f"no internet for {dead_after} s"
+            elif cloud_to_rdc in done and down == "src_closed":
+                why = "cloud connection closed while the internet is down"
+            else:
+                why = "cloud connection failed"
+            takeover = why
     except Exception as e:
         print(f"[proxy] proxy_mode error: {e}", flush=True)
+        ended = f"error: {e}"
     finally:
         STATE.cloud_connected = False
-        cloudlog.mark(f"end: {ended}")
         try:
             cloud_writer.close()
             await cloud_writer.wait_closed()
         except Exception:
             pass
-        if not STATE.internet_up and have_handshake():
-            print("[proxy] internet lost during proxy — will serve locally on reconnect", flush=True)
+
+    if takeover and CFG.get("local_takeover", True):
+        cloudlog.mark(f"cloud side ended: {takeover}; proxy took over")
+        ended = await serve_locally(rdc_reader, takeover)
+    elif takeover:
+        ended = takeover
+    cloudlog.mark(f"end: {ended}")
+    print(f"[proxy] session ended: {ended}", flush=True)
 
 
 async def local_mode(rdc_reader, rdc_writer):
@@ -355,21 +447,8 @@ async def local_mode(rdc_reader, rdc_writer):
         await rdc_writer.drain()
         print("[proxy] local handshake complete — ingesting telemetry", flush=True)
 
-        stable_threshold = CFG.get("internet_stable_before_proxy_s", 300)
-        while True:
-            data = await rdc_reader.read(8192)
-            if not data:
-                break
-            STATE.ingest_buffer(data)
-            if (
-                STATE.internet_up
-                and STATE.internet_stable_since
-                and (time.time() - STATE.internet_stable_since) >= stable_threshold
-            ):
-                cloud_ip = check_cloud_reachable()
-                if cloud_ip:
-                    print("[proxy] internet stable + cloud reachable — terminating local session for proxy switchover", flush=True)
-                    break
+        why = await serve_locally(rdc_reader, "session started without the cloud")
+        print(f"[proxy] local session ended: {why}", flush=True)
 
     except (ConnectionError, asyncio.CancelledError):
         pass

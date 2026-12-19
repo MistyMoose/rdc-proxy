@@ -154,6 +154,19 @@ DEFAULT_CONFIG = {
     # Treat the cloud connection as dead after this many seconds without an
     # acknowledgement or without internet, instead of the kernel's ~15 minutes.
     "cloud_dead_after_s": 60,
+    # When the cloud side of a session fails, keep the generator connected
+    # and receive its data locally instead of hanging up on it.
+    "local_takeover": True,
+    # A local session is ended, so the generator reconnects through to the
+    # cloud, once the internet has been stable this long. None = use
+    # internet_stable_before_proxy_s; 0 = never (use the dashboard button).
+    "cloud_return_after_s": None,
+    # Send settings to the generator from the dashboard (see control). Needs
+    # web_login as well. Off by default.
+    "controls": False,
+    # Set the controller clock every this many hours when it has drifted by
+    # 2 s or more (0 = off). Needs controls and controller_timezone.
+    "clock_sync_hours": 0,
     # Dashboard access control, both off by default.
     # web_allowed_ips: client addresses that may connect at all (empty = any).
     # web_login: require signing in. The account is created in the browser

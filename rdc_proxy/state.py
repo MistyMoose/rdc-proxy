@@ -74,6 +74,8 @@ class GeneratorState:
         self.rdc_connected_since = None
         self.internet_up = False
         self.internet_stable_since = None
+        self.cloud_return_requested = False   # dashboard asked to end the local session
+        self.local_since = None               # when the current local session began
         # Latest result of a cloud-reachability probe (TCP connect to cloud:5253).
         # Distinct from cloud_connected — "reachable" means probe succeeded,
         # "connected" means we have a live relay session right now.
@@ -667,6 +669,7 @@ class GeneratorState:
                 "restored_fields": sorted(self._restored),
                 # Everything last reported, held (not pruned), with its age:
                 # the RDC only reports changes.
+                "local_since_s": round(now - self.local_since) if self.local_since else None,
                 "all_values": dict(self.values),
                 "ages": {k: round(now - ts, 1) for k, ts in self.value_timestamps.items()},
                 "last_rx_age_s": round(now - self.last_rx, 1) if self.last_rx else None,
