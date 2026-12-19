@@ -238,3 +238,26 @@ def test_api_is_gated_and_works(wire, isolated_cfg, monkeypatch):
     STATE.proxy_mode = "proxy"
     info = c.get("/api/control").get_json()
     assert info["exercise_type"] == 2 and info["log"][0]["setting"] == "clock" and info["types"]["4"] == "Eco"
+
+
+@pytest.mark.asyncio
+async def test_requested_return_goes_to_cloud_even_before_the_stability_timer(session, isolated_cfg, monkeypatch):
+    """Pressing "Reconnect to Kohler cloud" a minute after a restart used to
+    land the generator straight back in a local session."""
+    isolated_cfg["internet_stable_before_proxy_s"] = 300
+    STATE.internet_stable_since = time.time() - 30              # restarted half a minute ago
+    STATE.force_cloud_until = 0
+    went = []
+    async def fake_proxy(r, w, ip, port=None): went.append("cloud")
+    async def fake_local(r, w): went.append("local")
+    monkeypatch.setattr(proxy_mod, "proxy_mode", fake_proxy)
+    monkeypatch.setattr(proxy_mod, "local_mode", fake_local)
+    monkeypatch.setattr(proxy_mod, "check_cloud_reachable", lambda: "198.51.100.7")
+    await proxy_mod.handle_rdc_connection(Rdc([]), Rdc([]))
+    assert went == ["local"]                                    # without a request: still local
+    proxy_mod.request_cloud_return()
+    await proxy_mod.handle_rdc_connection(Rdc([]), Rdc([]))
+    assert went == ["local", "cloud"]
+    await proxy_mod.handle_rdc_connection(Rdc([]), Rdc([]))
+    assert went[-1] == "local" and STATE.force_cloud_until == 0  # the request is used once
+    STATE.cloud_return_requested = False

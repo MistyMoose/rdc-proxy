@@ -157,6 +157,11 @@ def request_cloud_return():
     """Ask the current local session to end so the generator reconnects
     through to the cloud (the dashboard's "Reconnect to Kohler cloud")."""
     STATE.cloud_return_requested = True
+    # The generator reconnects within seconds. Send that connection to the
+    # cloud even if the internet-stability timer has not run out yet (it
+    # restarts with the service, so for the first few minutes after a restart
+    # a new connection would otherwise be served locally again).
+    STATE.force_cloud_until = time.time() + 180
 
 
 async def serve_locally(rdc_reader, why):
@@ -284,6 +289,11 @@ async def handle_rdc_connection(rdc_reader, rdc_writer):
             and STATE.internet_stable_since is not None
             and (time.time() - STATE.internet_stable_since) >= stable_threshold
         )
+
+        if not internet_stable and STATE.internet_up and time.time() < STATE.force_cloud_until:
+            print("[proxy] return to cloud was requested — connecting through", flush=True)
+            internet_stable = True
+        STATE.force_cloud_until = 0
 
         if internet_stable:
             cloud_ip = orig_dst[0] if orig_dst else check_cloud_reachable()

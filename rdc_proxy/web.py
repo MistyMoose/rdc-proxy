@@ -515,6 +515,19 @@ def _controls_state():
     return True, ""
 
 
+def _cloud_return_in():
+    """Seconds until a local session is ended automatically; None when it
+    will not be (not local, set to never, or no internet)."""
+    if STATE.proxy_mode != "local" or not STATE.local_since:
+        return None
+    after = CFG.get("cloud_return_after_s")
+    if after is None:
+        after = CFG.get("internet_stable_before_proxy_s", 300)
+    if not after or not STATE.internet_up or not STATE.internet_stable_since:
+        return None
+    return max(0, round(after - (time.time() - STATE.internet_stable_since)))
+
+
 def _iso(ticks):
     try:
         return control.from_ticks(ticks).isoformat(timespec="seconds") if ticks else None
@@ -531,6 +544,8 @@ def api_control():
         "connected": control.connected(),
         "proxy_mode": STATE.proxy_mode,
         "local_since_s": round(time.time() - STATE.local_since) if STATE.local_since else None,
+        "cloud_return_in_s": _cloud_return_in(),
+        "internet_up": bool(STATE.internet_up),
         "exercise_type": v.get("exerciseMode"),
         "exercise_interval": v.get("exerciseInterval"),
         "exercise_duration": v.get("exerciseDurationMin"),

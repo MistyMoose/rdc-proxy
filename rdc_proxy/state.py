@@ -76,6 +76,7 @@ class GeneratorState:
         self.internet_stable_since = None
         self.cloud_return_requested = False   # dashboard asked to end the local session
         self.local_since = None               # when the current local session began
+        self.force_cloud_until = 0            # next connection goes to the cloud if before this time
         # Latest result of a cloud-reachability probe (TCP connect to cloud:5253).
         # Distinct from cloud_connected — "reachable" means probe succeeded,
         # "connected" means we have a live relay session right now.

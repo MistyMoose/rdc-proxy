@@ -731,8 +731,8 @@ async function loadControl(force) {
     row("Last automatic check", cs.last_check ? esc(ago(Date.now() / 1000 - cs.last_check)) : "—", cs.last_check ? (cs.last_result || "") : "");
   const local = c.proxy_mode === "local";
   $("ct-cloud").innerHTML = row("Generator is talking to", !c.connected ? "Nothing (not connected)" : local ? "This proxy only" : "The Kohler cloud, through this proxy",
-    local && c.local_since_s != null ? "for " + dur(c.local_since_s) : "");
-  $("ct-return").hidden = !(local && c.connected); $("ct-return").disabled = !c.enabled;
+    local && c.local_since_s != null ? "for " + dur(c.local_since_s) + (c.cloud_return_in_s != null ? ` · returns to the cloud automatically in about ${dur(c.cloud_return_in_s)}` : !c.internet_up ? " · no internet" : "") : "");
+  $("ct-return").hidden = !(local && c.connected); $("ct-return").disabled = !c.enabled || !c.internet_up;
   $("ct-cloud-note").textContent = local
     ? "While served locally, readings and controls here keep working but the Kohler app shows the generator offline. Reconnecting ends this session; the generator normally comes back through the cloud within seconds."
     : "If the internet or the Kohler cloud drops, this proxy keeps the generator connected and carries on locally.";
@@ -764,7 +764,7 @@ $("tab-control").addEventListener("click", e => {
   ctlPost("/api/control/set", { setting, value: setting === "next_exercise" ? value : Number(value) }, "Confirmed by the controller");
 });
 $("ct-sync").addEventListener("click", () => { if (confirm("Set the controller clock to the current time?")) ctlPost("/api/control/clock-sync", {}, "Clock set and confirmed"); });
-$("ct-return").addEventListener("click", () => { if (confirm("End the local session so the generator reconnects through the Kohler cloud?")) ctlPost("/api/control/cloud-return", {}, "Reconnecting"); });
+$("ct-return").addEventListener("click", () => { if (confirm("End the local session so the generator reconnects through the Kohler cloud?")) ctlPost("/api/control/cloud-return", {}, "Asked the generator to reconnect. This takes up to a minute."); });
 $("ct-auto").addEventListener("change", async () => {
   if (SAMPLE) return toast("Settings save on the live dashboard.");
   try { await fetch("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clock_sync_hours: Number($("ct-auto").value) }) }); toast("Automatic sync saved"); } catch (e) { toast("Could not save."); }
