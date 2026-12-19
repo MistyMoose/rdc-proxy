@@ -76,7 +76,11 @@ FIELD_META = {
                           "name": "Engine Run Hours"},
     "totalLoadedRuntimeHours": {"device_class": "duration", "state_class": "total_increasing",
                                 "name": "Engine Loaded Run Hours"},
-    "maintHoursSinceLast": {"device_class": "duration", "name": "Run Hours Since Maintenance"},
+    # total_increasing: it climbs with engine hours and drops to zero at a
+    # service, which Home Assistant reads as a new cycle. Dropping the state
+    # class (0.4.4+mistymoose.10) stopped its long-term statistics.
+    "maintHoursSinceLast": {"device_class": "duration", "state_class": "total_increasing",
+                            "name": "Run Hours Since Maintenance"},
     "maintenanceDueInHours": {"device_class": "duration", "name": "Run Hours Until Maintenance"},
     "maintenanceDueInS": {"device_class": "duration", **_DIAG, "name": "Maintenance Due In"},
     "maintenancePeriodDays": {"device_class": "duration", **_DIAG, "name": "Maintenance Period"},

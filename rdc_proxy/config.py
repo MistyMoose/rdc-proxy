@@ -147,6 +147,8 @@ DEFAULT_CONFIG = {
     # (for working out new mappings). Rotated once at param_log_max_mb.
     "param_log": False,
     "param_log_max_mb": 20,
+    # Leave out the once-a-second clock and two-value flicker (see paramlog).
+    "param_log_thin": True,
     # Record what the cloud sends to the generator in <config_dir>/cloud-log.csv
     # (see cloudlog). Rotated once at cloud_log_max_mb.
     "cloud_log": True,

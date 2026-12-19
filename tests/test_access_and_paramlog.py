@@ -285,3 +285,34 @@ def test_param_log_download(client, fresh_state, isolated_cfg):
     fresh_state.ingest_buffer(_frame([(0x7777, struct.pack("<i", 1))]))
     r = client.get("/param-log.csv")
     assert r.status_code == 200 and b"0x7777" in r.data
+
+
+def test_param_log_thins_clock_and_flicker(tmp_path):
+    """Replay the shape of a real standby log: 1 Hz clock and a battery
+    reading flipping between two values."""
+    import csv as _csv
+    from rdc_proxy import paramlog as pl
+    log = pl.ParamLog(str(tmp_path / "p.csv"), 1 << 30)
+    t0, ticks0 = 1_000_000.0, 639_332_756_000_000_000
+    for s in range(3600):
+        log.write(t0 + s, 0x05DC, "timestamp", 8, ticks0 + s * 10_000_000, "")
+        if s % 3 == 0:
+            log.write(t0 + s, 0x0453, "batteryVoltageV", 4, 13.3 if (s // 3) % 2 else 13.4, "")
+    log.write(t0 + 3600, 0x05DC, "timestamp", 8, ticks0 + 3652 * 10_000_000, "")     # clock set: +52 s
+    log.write(t0 + 3601, 0x0453, "batteryVoltageV", 4, 12.1, "")                     # a new value: always kept
+    log.write(t0 + 3602, 0x0E12, "exerciseMode", 4, 2, "")
+    log.write(t0 + 3603, 0x0E12, "exerciseMode", 4, 3, "")
+    log.write(t0 + 3604, 0x0E12, "exerciseMode", 4, 4, "")
+    with open(tmp_path / "p.csv", newline="") as fh:
+        rows = list(_csv.DictReader(fh))
+    clock = [r for r in rows if r["param"] == "0x05DC"]
+    batt = [r for r in rows if r["param"] == "0x0453"]
+    assert 6 <= len(clock) <= 8 and clock[-1]["value"] == str(ticks0 + 3652 * 10_000_000)
+    assert 55 <= len(batt) <= 65 and batt[-1]["value"] == "12.1"
+    assert [r["value"] for r in rows if r["param"] == "0x0E12"] == ["2", "3", "4"]
+
+    full = pl.ParamLog(str(tmp_path / "full.csv"), 1 << 30, thin=False)
+    for s in range(10):
+        full.write(t0 + s, 0x05DC, "timestamp", 8, ticks0 + s * 10_000_000, "")
+    with open(tmp_path / "full.csv", newline="") as fh:
+        assert len(list(_csv.DictReader(fh))) == 10
