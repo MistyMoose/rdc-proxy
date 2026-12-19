@@ -7,6 +7,7 @@ import threading
 from rdc_proxy.config import CFG, load_config
 from rdc_proxy.dashboard import collect_traffic
 from rdc_proxy.mqtt import start_mqtt_publisher
+from rdc_proxy.cloudlog import start_cloud_log
 from rdc_proxy.paramlog import start_param_log
 from rdc_proxy.persist import start_event_log, start_value_persistence
 from rdc_proxy.plugins import load_plugins
@@ -35,6 +36,7 @@ async def main():
     load_plugins(STATE)
     start_mqtt_publisher(CFG, STATE)
     start_param_log(CFG, STATE)
+    start_cloud_log(CFG)
 
     asyncio.create_task(internet_monitor())
     await asyncio.sleep(2)

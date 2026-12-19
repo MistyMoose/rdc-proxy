@@ -342,6 +342,7 @@ footer { color: var(--faint); font-size: 12px; text-align: center; padding-botto
       <div class="tools">
         <a class="btn" href="/events.csv" data-live-link><svg class="ico"><use href="#i-dl"/></svg>Event history</a>
         <a class="btn" href="/param-log.csv" data-live-link><svg class="ico"><use href="#i-dl"/></svg>Parameter change log</a>
+        <a class="btn" href="/cloud-log.csv" data-live-link><svg class="ico"><use href="#i-dl"/></svg>Cloud messages log</a>
         <a class="btn" href="/unmapped" data-live-link><svg class="ico"><use href="#i-hash"/></svg><span id="sy-unmapped">Unmapped parameters</span></a>
       </div>
       <p class="note" id="sy-host" style="margin-top:14px"></p></div>
@@ -587,7 +588,7 @@ async function loadSystem() {
   try {
     const s = await api("/api/system"), h = s.host || {};
     const kb = b => b == null ? "none yet" : b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.ceil(b / 1024) + " KB";
-    $("sy-host").textContent = `Event history ${kb(s.event_log_bytes)} · change log ${s.param_log_enabled ? kb(s.param_log_bytes) : "off"} · host load ${h.load1 ?? "—"} · ${h.disk_free_gb ?? "—"} GB free` + (s.controller_timezone ? ` · controller time zone ${s.controller_timezone}` : "");
+    $("sy-host").textContent = `Event history ${kb(s.event_log_bytes)} · change log ${s.param_log_enabled ? kb(s.param_log_bytes) : "off"} · cloud messages ${s.cloud_log_enabled === false ? "off" : kb(s.cloud_log_bytes)} · host load ${h.load1 ?? "—"} · ${h.disk_free_gb ?? "—"} GB free` + (s.controller_timezone ? ` · controller time zone ${s.controller_timezone}` : "");
     $("foot").textContent = "rdc-proxy " + (s.version || "");
   } catch (e) {}
   if (cfgLoaded) return;

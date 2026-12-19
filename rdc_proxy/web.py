@@ -20,6 +20,7 @@ from rdc_proxy.config import (
 )
 from rdc_proxy import history
 from rdc_proxy.dashboard import get_dashboard_state, pi_health, snapshot_decoded
+from rdc_proxy.cloudlog import cloud_log_path
 from rdc_proxy.paramlog import param_log_path
 from rdc_proxy.persist import events_path
 from rdc_proxy.state import STATE
@@ -254,6 +255,15 @@ def param_log_download():
     return send_file(path, mimetype="text/csv", as_attachment=True, download_name="param-log.csv")
 
 
+@app.route("/cloud-log.csv")
+def cloud_log_download():
+    """Download the record of what the cloud sends the generator (see cloudlog)."""
+    path = cloud_log_path(CFG)
+    if not os.path.exists(path):
+        return Response("cloud_log is off or nothing has been recorded yet\n", 404, mimetype="text/plain")
+    return send_file(path, mimetype="text/csv", as_attachment=True, download_name="cloud-log.csv")
+
+
 @app.route("/")
 def index():
     # dashboard_version is baked into the served HTML. If the user's browser
@@ -321,6 +331,8 @@ def api_system():
         "event_log_bytes": size(history.events_path(CFG)),
         "param_log_bytes": size(param_log_path(CFG)),
         "param_log_enabled": bool(CFG.get("param_log")),
+        "cloud_log_bytes": size(cloud_log_path(CFG)),
+        "cloud_log_enabled": bool(CFG.get("cloud_log", True)),
         "controller_timezone": CFG.get("controller_timezone") or "",
         "login_enabled": AUTH is not None,
         "version": __version__,

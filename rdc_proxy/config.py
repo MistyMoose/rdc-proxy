@@ -147,6 +147,13 @@ DEFAULT_CONFIG = {
     # (for working out new mappings). Rotated once at param_log_max_mb.
     "param_log": False,
     "param_log_max_mb": 20,
+    # Record what the cloud sends to the generator in <config_dir>/cloud-log.csv
+    # (see cloudlog). Rotated once at cloud_log_max_mb.
+    "cloud_log": True,
+    "cloud_log_max_mb": 10,
+    # Treat the cloud connection as dead after this many seconds without an
+    # acknowledgement or without internet, instead of the kernel's ~15 minutes.
+    "cloud_dead_after_s": 60,
     # Dashboard access control, both off by default.
     # web_allowed_ips: client addresses that may connect at all (empty = any).
     # web_login: require signing in. The account is created in the browser

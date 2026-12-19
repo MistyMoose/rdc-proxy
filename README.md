@@ -82,6 +82,15 @@ Changes from upstream:
 - **Controller dates** (last/next maintenance, next exercise) are published
   as timestamps. Set `controller_timezone` (e.g. `"America/New_York"`) if
   this host's timezone differs from the controller's.
+- **Cloud messages log.** What the cloud sends to the generator (handshake,
+  and anything during the session) is recorded in `<config_dir>/cloud-log.csv`,
+  rotated at `cloud_log_max_mb` (default 10) and downloadable at
+  `/cloud-log.csv`. Turn off with `"cloud_log": false`. It can hold whatever
+  identifies the controller to the cloud, so keep it private.
+- **Dead cloud connection detected in about a minute.** `cloud_dead_after_s`
+  (default 60) bounds how long the proxy keeps a session whose cloud side has
+  stopped answering; the kernel's own limit is about 15 minutes. The session
+  is then ended so the generator reconnects and is served locally.
 - **Parameter change log.** With `"param_log": true`, every value change
   (mapped or not) is appended to `<config_dir>/param-log.csv`, rotated once at
   `param_log_max_mb` (default 20), downloadable at `/param-log.csv`.

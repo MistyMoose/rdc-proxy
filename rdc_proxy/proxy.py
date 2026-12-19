@@ -10,6 +10,7 @@ import asyncio
 import socket
 import time
 
+from rdc_proxy import cloudlog
 from rdc_proxy.config import CFG
 from rdc_proxy.state import HANDSHAKE, STATE, have_handshake, save_handshake
 
@@ -96,6 +97,49 @@ async def forward_and_tap(src_reader, dst_writer, tap_fn, label=""):
         pass
     except Exception as e:
         print(f"[forward:{label}] error: {e}", flush=True)
+
+
+def harden_cloud_socket(sock, dead_after_s):
+    """Make a dead cloud connection fail in about `dead_after_s` seconds.
+
+    Left alone, Linux keeps retransmitting into a vanished connection for
+    roughly 15 minutes before reporting an error. All that time the generator
+    is talking to nobody. TCP_USER_TIMEOUT bounds how long sent data may go
+    unacknowledged; keep-alive probes cover a session with nothing to send.
+    """
+    if sock is None:
+        return
+    dead = max(15, int(dead_after_s))
+    idle = max(5, dead // 3)
+    for level, name, value in (
+        (socket.SOL_SOCKET, "SO_KEEPALIVE", 1),
+        (socket.IPPROTO_TCP, "TCP_KEEPIDLE", idle),
+        (socket.IPPROTO_TCP, "TCP_KEEPINTVL", max(3, idle // 2)),
+        (socket.IPPROTO_TCP, "TCP_KEEPCNT", 3),
+        (socket.IPPROTO_TCP, "TCP_USER_TIMEOUT", dead * 1000),
+    ):
+        opt = getattr(socket, name, None)
+        if opt is None:
+            continue                      # not offered on this platform
+        try:
+            sock.setsockopt(level, opt, value)
+        except OSError as e:
+            print(f"[proxy] could not set {name}: {e}", flush=True)
+
+
+async def cloud_watchdog(dead_after_s, poll_s=5):
+    """Return once the internet monitor has reported no connection for
+    `dead_after_s` seconds in a row: a second way to notice a dead cloud
+    link, for when the socket itself reports nothing."""
+    down_since = None
+    while True:
+        await asyncio.sleep(poll_s)
+        if STATE.internet_up:
+            down_since = None
+        elif down_since is None:
+            down_since = time.time()
+        elif time.time() - down_since >= dead_after_s:
+            return
 
 
 # ── Connection lifecycle / mode dispatch ───────────────────────────────────
@@ -217,12 +261,17 @@ async def proxy_mode(rdc_reader, rdc_writer, cloud_ip, cloud_port=None):
         return
 
     STATE.cloud_connected = True
+    dead_after = CFG.get("cloud_dead_after_s", 60)
+    harden_cloud_socket(cloud_writer.get_extra_info("socket"), dead_after)
+    cloudlog.mark(f"start cloud={cloud_ip}:{cp}")
+    ended = "generator or cloud closed the connection"
 
     try:
         cloud_greeting = await read_exactly(cloud_reader, 576, timeout=30)
         if not cloud_greeting or len(cloud_greeting) != 576:
             print("[proxy] failed to read cloud greeting", flush=True)
             return
+        cloudlog.record("handshake", cloud_greeting)
         rdc_writer.write(cloud_greeting)
         await rdc_writer.drain()
 
@@ -237,6 +286,7 @@ async def proxy_mode(rdc_reader, rdc_writer, cloud_ip, cloud_port=None):
         if not config_msg or len(config_msg) != 36:
             print("[proxy] failed to read cloud config", flush=True)
             return
+        cloudlog.record("handshake", config_msg)
         rdc_writer.write(config_msg)
         await rdc_writer.drain()
 
@@ -253,12 +303,18 @@ async def proxy_mode(rdc_reader, rdc_writer, cloud_ip, cloud_port=None):
             forward_and_tap(rdc_reader, cloud_writer, STATE.ingest_buffer, "rdc->cloud")
         )
         cloud_to_rdc = asyncio.create_task(
-            forward_and_tap(cloud_reader, rdc_writer, None, "cloud->rdc")
+            forward_and_tap(cloud_reader, rdc_writer,
+                            lambda d: cloudlog.record("cloud->rdc", d), "cloud->rdc")
         )
+        watchdog = asyncio.create_task(cloud_watchdog(dead_after))
 
         done, pending = await asyncio.wait(
-            [rdc_to_cloud, cloud_to_rdc], return_when=asyncio.FIRST_COMPLETED
+            [rdc_to_cloud, cloud_to_rdc, watchdog], return_when=asyncio.FIRST_COMPLETED
         )
+        if watchdog in done:
+            ended = f"no internet for {dead_after} s"
+            print(f"[proxy] cloud link dead ({ended}) — ending the session so the "
+                  "generator reconnects and is served locally", flush=True)
         for task in pending:
             task.cancel()
             try:
@@ -270,6 +326,7 @@ async def proxy_mode(rdc_reader, rdc_writer, cloud_ip, cloud_port=None):
         print(f"[proxy] proxy_mode error: {e}", flush=True)
     finally:
         STATE.cloud_connected = False
+        cloudlog.mark(f"end: {ended}")
         try:
             cloud_writer.close()
             await cloud_writer.wait_closed()
