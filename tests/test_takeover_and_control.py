@@ -261,3 +261,20 @@ async def test_requested_return_goes_to_cloud_even_before_the_stability_timer(se
     await proxy_mod.handle_rdc_connection(Rdc([]), Rdc([]))
     assert went[-1] == "local" and STATE.force_cloud_until == 0  # the request is used once
     STATE.cloud_return_requested = False
+
+
+def test_return_countdown_only_when_there_is_a_cloud_to_return_to(isolated_cfg):
+    from rdc_proxy import web
+    STATE.proxy_mode, STATE.local_since = "local", time.time() - 60
+    STATE.internet_up, STATE.internet_stable_since = True, time.time() - 100
+    isolated_cfg["cloud_return_after_s"] = None
+    isolated_cfg["internet_stable_before_proxy_s"] = 300
+    try:
+        STATE.cloud_reachable_ip = None
+        assert web._cloud_return_in() is None                  # cloud blocked: no countdown
+        STATE.cloud_reachable_ip = "198.51.100.7"
+        assert 195 <= web._cloud_return_in() <= 200
+        isolated_cfg["cloud_return_after_s"] = 0
+        assert web._cloud_return_in() is None                  # set to never
+    finally:
+        STATE.proxy_mode, STATE.local_since, STATE.cloud_reachable_ip = "proxy", None, None

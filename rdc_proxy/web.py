@@ -525,6 +525,8 @@ def _cloud_return_in():
         after = CFG.get("internet_stable_before_proxy_s", 300)
     if not after or not STATE.internet_up or not STATE.internet_stable_since:
         return None
+    if not getattr(STATE, "cloud_reachable_ip", None):
+        return None                           # nothing to return to yet
     return max(0, round(after - (time.time() - STATE.internet_stable_since)))
 
 
@@ -546,6 +548,8 @@ def api_control():
         "local_since_s": round(time.time() - STATE.local_since) if STATE.local_since else None,
         "cloud_return_in_s": _cloud_return_in(),
         "internet_up": bool(STATE.internet_up),
+        "cloud_reachable": bool(getattr(STATE, "cloud_reachable_ip", None)),
+        "cloud_return_auto": (CFG.get("cloud_return_after_s") is None or bool(CFG.get("cloud_return_after_s"))),
         "exercise_type": v.get("exerciseMode"),
         "exercise_interval": v.get("exerciseInterval"),
         "exercise_duration": v.get("exerciseDurationMin"),

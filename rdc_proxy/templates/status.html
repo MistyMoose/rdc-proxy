@@ -731,8 +731,12 @@ async function loadControl(force) {
     row("Last automatic check", cs.last_check ? esc(ago(Date.now() / 1000 - cs.last_check)) : "—", cs.last_check ? (cs.last_result || "") : "");
   const local = c.proxy_mode === "local";
   $("ct-cloud").innerHTML = row("Generator is talking to", !c.connected ? "Nothing (not connected)" : local ? "This proxy only" : "The Kohler cloud, through this proxy",
-    local && c.local_since_s != null ? "for " + dur(c.local_since_s) + (c.cloud_return_in_s != null ? ` · returns to the cloud automatically in about ${dur(c.cloud_return_in_s)}` : !c.internet_up ? " · no internet" : "") : "");
-  $("ct-return").hidden = !(local && c.connected); $("ct-return").disabled = !c.enabled || !c.internet_up;
+    local && c.local_since_s != null ? "for " + dur(c.local_since_s) + (!c.internet_up ? " · no internet"
+      : !c.cloud_reachable ? " · the Kohler cloud cannot be reached" + (c.cloud_return_auto ? "; returns automatically once it can" : "")
+      : c.cloud_return_in_s == null ? ""
+      : c.cloud_return_in_s > 0 ? ` · returns to the cloud automatically in about ${dur(c.cloud_return_in_s)}`
+      : " · returning to the cloud now") : "");
+  $("ct-return").hidden = !(local && c.connected); $("ct-return").disabled = !c.enabled || !c.internet_up || !c.cloud_reachable;
   $("ct-cloud-note").textContent = local
     ? "While served locally, readings and controls here keep working but the Kohler app shows the generator offline. Reconnecting ends this session; the generator normally comes back through the cloud within seconds."
     : "If the internet or the Kohler cloud drops, this proxy keeps the generator connected and carries on locally.";
