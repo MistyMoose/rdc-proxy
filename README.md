@@ -97,9 +97,10 @@ Changes from upstream:
   session, so there is nothing to answer. The local session is ended, and the
   generator reconnects through to the cloud, once the internet has been stable
   for `cloud_return_after_s` (default: `internet_stable_before_proxy_s`; 0 =
-  never) or when "Reconnect to Kohler cloud" is pressed on the Control tab.
+  never) or when "Reconnect to cloud" is pressed in the Connection box on the
+  System tab.
 - **Controls (off by default).** With `"controls": true` and `"web_login":
-  true`, the Control tab can set the exercise type, interval, length and next
+  true`, the System tab can set the exercise type, interval, length and next
   time, and set the controller clock, by sending the same messages the Kohler
   cloud sends. Only values the Kohler app has been seen to send are accepted.
   Engine start/stop is not offered. `clock_sync_hours` sets the clock
