@@ -101,6 +101,11 @@ class GeneratorState:
         # Fields whose value was restored from disk and not yet reported in
         # this run (see persist.py).
         self._restored = set()
+        # Fields reported during the current RDC connection. The controller
+        # sends its current values, changed or not, when it connects, so
+        # anything older than the connection is not used to decide the power
+        # source or the generator state.
+        self._reported = set()
         # Optional callable(received_ts, code, label, controller_time_iso) per
         # controller event (see persist.start_event_log).
         self._event_sink = None
@@ -117,6 +122,7 @@ class GeneratorState:
         value = bool(value)
         if value and not self._rdc_connected:
             self.rdc_connected_since = time.time()
+            self._reported.clear()
             self._stream.reset()          # a new connection starts on a frame boundary
         elif not value:
             self.rdc_connected_since = None
@@ -139,6 +145,8 @@ class GeneratorState:
             self.values[name] = value
             self.value_timestamps[name] = now
             self._restored.discard(name)
+            if self._rdc_connected:
+                self._reported.add(name)
             trend = self._trends.get(name)
             if trend is not None and isinstance(value, (int, float)):
                 trend.append((round(now, 1), value))
@@ -367,15 +375,16 @@ class GeneratorState:
         with self.lock:
             return {k: dict(v) for k, v in self._side_channels.items()}
 
-    def _engine_rpm(self, now):
-        """(rpm, age_s, running): last reported engine speed.
+    def _engine_rpm(self, now, this_connection=False):
+        """(rpm, age_s, running): last reported engine speed; with
+        this_connection, only if reported during the current connection.
 
         `running` needs a *recent* report above idle. A running engine's speed
         keeps changing, so it is re-reported every few seconds; an old
         reading above idle means we missed the stop (e.g. across a restart),
         not that the engine is still turning.
         """
-        rpm = self.values.get("engineSpeedRpm")
+        rpm = self._current("engineSpeedRpm") if this_connection else self.values.get("engineSpeedRpm")
         ts = self.value_timestamps.get("engineSpeedRpm")
         if rpm is None or ts is None:
             return None, None, False
@@ -403,17 +412,22 @@ class GeneratorState:
             return "no data from the controller recently"
         return None
 
+    def _current(self, name):
+        """Last reported value, or None if the RDC has not reported it during
+        this connection."""
+        return self.values.get(name) if name in self._reported else None
+
     def _ats_position(self, now):
         """Last reported transfer-switch position, or None when it is unknown
         or contradicted by something reported after it (a transfer we never
         heard about, e.g. across a restart)."""
-        pos = self.values.get("atsPosition")
+        pos = self._current("atsPosition")
         if pos not in (ATS_ON_UTILITY, ATS_ON_GENERATOR):
             return None
         pos_ts = self.value_timestamps.get("atsPosition", 0)
-        util_v = self.values.get("utilityVoltageV")
+        util_v = self._current("utilityVoltageV")
         util_ts = self.value_timestamps.get("utilityVoltageV", 0)
-        rpm = self.values.get("engineSpeedRpm")
+        rpm = self._current("engineSpeedRpm")
         rpm_ts = self.value_timestamps.get("engineSpeedRpm", 0)
         if pos == ATS_ON_UTILITY and util_v is not None and util_v < 10 and util_ts > pos_ts:
             return None      # utility went away after the switch last reported "utility"
@@ -431,16 +445,16 @@ class GeneratorState:
         problem = self._link_problem(now)
         if problem:
             return "unknown", problem
-        rpm, age, running = self._engine_rpm(now)
-        util_v = self.values.get("utilityVoltageV")
+        rpm, age, running = self._engine_rpm(now, this_connection=True)
+        util_v = self._current("utilityVoltageV")
         pos = self._ats_position(now)
-        sources = self.values.get("atsSourcesAvailable")
-        code = self.values.get("generatorStatusCode")
+        sources = self._current("atsSourcesAvailable")
+        code = self._current("generatorStatusCode")
         code_current = code is not None and (
             rpm is None or rpm <= 100
             or self.value_timestamps.get("generatorStatusCode", 0) >= self.value_timestamps.get("engineSpeedRpm", 0))
         if running:
-            active = {c for c in str(self.values.get("activeConditionCodes", "")).split(",") if c.isdigit()}
+            active = {c for c in str(self._current("activeConditionCodes") or "").split(",") if c.isdigit()}
             exercising = bool(active & {str(c) for c in EXERCISE_START_EVENTS}) or code in GENSET_EXERCISE_STATES
             if pos == ATS_ON_GENERATOR:
                 if exercising:
@@ -461,8 +475,6 @@ class GeneratorState:
             # The controller's own state: last reported and (it only reports
             # changes) still current.
             note = _fmt_age(now - self.value_timestamps.get("generatorStatusCode", now))
-            if "generatorStatusCode" in self._restored:
-                note += ", before the last restart"
             if code == GENSET_STATE_OFF:
                 return "off", f"controller reports Off (last reported {note} ago)"
             return "standby", f"controller reports Standby (last reported {note} ago)"
@@ -473,12 +485,8 @@ class GeneratorState:
             # source: last reported and (it only reports changes) still
             # current. A start shows up as engine speed first, handled above.
             note = _fmt_age(now - self.value_timestamps.get("atsSourcesAvailable", now))
-            if "atsSourcesAvailable" in self._restored:
-                note += ", before the last restart"
             return "standby", f"controller reports no generator output (last reported {note} ago)"
-        if rpm is not None and rpm > 100 and "engineSpeedRpm" not in self._restored \
-                and self.rdc_connected_since is not None \
-                and self.value_timestamps["engineSpeedRpm"] >= self.rdc_connected_since:
+        if rpm is not None and rpm > 100:
             # Reported above idle during this connection, then went quiet
             # without a stop being reported.
             return "unknown", f"last engine speed report ({rpm} RPM) is {_fmt_age(age)} old"
@@ -497,9 +505,11 @@ class GeneratorState:
 
         The RDC reports a value only when it changes, so the last reported
         utility voltage stays valid for as long as the link is alive, however
-        old it is. What makes the answer "unknown" is a dead link (no
-        connection, or nothing at all received for power_source_max_age_s),
-        or never having been told the utility voltage. Never a default.
+        old it is. A value from before this connection does not count: the
+        RDC sends its current ones when it connects. What makes the answer
+        "unknown" is a dead link (no connection, or nothing at all received
+        for power_source_max_age_s), or not having been told the utility
+        voltage on this connection. Never a default.
 
         The transfer switch's own position is used when it has been reported
         and nothing newer contradicts it; utility voltage and engine speed
@@ -511,19 +521,15 @@ class GeneratorState:
         pos = self._ats_position(now)
         if pos is not None:
             note = "last reported " + _fmt_age(now - self.value_timestamps.get("atsPosition", now)) + " ago"
-            if "atsPosition" in self._restored:
-                note += ", before the last restart"
             if pos == ATS_ON_GENERATOR:
                 return "generator", f"transfer switch on generator ({note})"
             return "utility", f"transfer switch on utility ({note})"
-        util_v = self.values.get("utilityVoltageV")
+        util_v = self._current("utilityVoltageV")
         if util_v is None:
             return "unknown", "utility voltage not reported yet"
         age = _fmt_age(now - self.value_timestamps.get("utilityVoltageV", now))
         note = f"last reported {age} ago"
-        if "utilityVoltageV" in self._restored:
-            note += ", before the last restart"
-        _rpm, _age, running = self._engine_rpm(now)
+        _rpm, _age, running = self._engine_rpm(now, this_connection=True)
         if util_v > 100:
             return "utility", f"utility at {util_v} V ({note})"
         if util_v < 10 and running:
@@ -541,6 +547,11 @@ class GeneratorState:
             return source, reason, (round(now - util_ts, 1) if util_ts else None)
 
     # ── Last-value persistence (see persist.py) ──────────────────────────
+
+    def reported_fields(self):
+        """Names of all fields with a last reported value."""
+        with self.lock:
+            return set(self.values)
 
     def export_values(self):
         """{field: [value, timestamp]} for everything reported so far."""

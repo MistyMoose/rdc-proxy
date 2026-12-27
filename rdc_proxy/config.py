@@ -132,7 +132,7 @@ DEFAULT_CONFIG = {
     "engine_fresh_s": 60,
     "standby_settle_s": 60,
     # Save the last reported values to <config_dir>/last-values.json and
-    # restore them at startup (the RDC does not repeat them on reconnect).
+    # restore them at startup, to show until the RDC reconnects.
     # Timezone of the controller's own clock (e.g. "America/New_York"), used
     # to publish its timestamps correctly. Empty = this host's local timezone.
     "controller_timezone": "",

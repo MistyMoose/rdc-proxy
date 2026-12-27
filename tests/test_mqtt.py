@@ -345,3 +345,42 @@ def test_power_sensors_get_home_assistant_classes():
     var = json.loads(msgs["homeassistant/sensor/gen1/generatorReactivePowerVAR/config"])
     assert load["device_class"] == "power" and load["unit_of_measurement"] == "W"
     assert var["device_class"] == "reactive_power" and var["unit_of_measurement"] == "var"
+
+
+def test_live_readings_go_unknown_while_disconnected_and_refill_on_reconnect(fresh_state):
+    fake = FakeMqttClient()
+    publisher = MqttPublisher(_cfg(device_id="gen"), lambda: fake)
+    fresh_state.add_update_listener(publisher.publish_update)
+    fresh_state.rdc_connected = True
+    for name, value in (("utilityVoltageV", 248.3), ("gensetState", "Standby"), ("engineStartCount", 90)):
+        fresh_state.update(name, value)
+    fake.published.clear()
+
+    assert publisher.publish_live_unknown(fresh_state) is False        # connected: nothing to do
+    fresh_state.rdc_connected = False
+    assert publisher.publish_live_unknown(fresh_state) is True
+    assert fake.published == [                                         # the start count is kept
+        ("rdc_proxy/gensetState", "None", 0, True), ("rdc_proxy/utilityVoltageV", "None", 0, True)]
+    assert publisher.publish_live_unknown(fresh_state) is False        # once per disconnection
+
+    fake.published.clear()
+    fresh_state.rdc_connected = True
+    fresh_state.update("utilityVoltageV", 248.3)                       # unchanged, still published
+    assert ("rdc_proxy/utilityVoltageV", "248.3", 0, True) in fake.published
+    fresh_state.rdc_connected = False
+    assert publisher.publish_live_unknown(fresh_state) is True         # next disconnection
+
+
+def test_restored_live_readings_are_unknown_until_the_controller_connects(fresh_state):
+    fake = FakeMqttClient()
+    publisher = MqttPublisher(_cfg(device_id="gen"), lambda: fake)
+    fresh_state.restore_values({"utilityVoltageV": [248.3, 1.0], "engineStartCount": [90, 1.0]})
+    assert publisher.publish_live_unknown(fresh_state) is True
+    assert fake.published == [("rdc_proxy/utilityVoltageV", "None", 0, True)]
+
+
+def test_live_fields_are_published_fields():
+    from rdc_proxy.mqtt import FIELD_META, FIELD_UNITS, LIVE_FIELDS, UNPUBLISHED_FIELDS
+    for field in LIVE_FIELDS:
+        assert field in FIELD_META or field in FIELD_UNITS
+        assert field not in UNPUBLISHED_FIELDS and "expire_after" not in FIELD_META.get(field, {})

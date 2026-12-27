@@ -129,6 +129,28 @@ GENERATOR_STATE_OPTIONS = ["standby", "exercise", "running", "off", "unknown"]
 FIELD_META[GENERATOR_STATE_FIELD] = {"device_class": "enum", "options": GENERATOR_STATE_OPTIONS}
 DERIVED_FIELDS = (POWER_SOURCE_FIELD, GENERATOR_STATE_FIELD)
 
+# Readings that describe this moment. While the RDC is disconnected they are
+# published as unknown; the RDC sends its current values, changed or not, when
+# it connects, which fills them in again. Everything else (counters, hours,
+# schedules, the last event, part numbers) is a record that stays true, so its
+# last value is kept. Fields with expire_after look after themselves.
+LIVE_FIELDS = frozenset({
+    "batteryVoltageV", "controllerTempC", "lubeOilTempC", "engineCoolantTempC",
+    "engineCompartmentTempC", "engineOilPressureKpa", "lowOilPressureSwitch",
+    "engineSpeedRpm", "engineTargetSpeedRpm", "engineFrequencyHz", "engineFrequencyHz_2",
+    "generatorVoltageV", "generatorVoltageV_2", "atsGeneratorVoltageV", "atsGeneratorVoltageV_B",
+    "generatorLoadW", "generatorLoadL1W", "generatorLoadPercent", "generatorCurrentA",
+    "generatorPowerFactor", "generatorPowerFactorL1", "generatorApparentPowerVA",
+    "generatorApparentPowerL1VA", "generatorReactivePowerVAR", "generatorReactivePowerL1VAR",
+    "utilityVoltageV", "utilityVoltageV_B", "utilityFrequencyHz",
+    "atsPosition", "atsPosition_2", "atsSourcesAvailable", "generatorStatusCode", "gensetState",
+    "engineRunningOutput", "activeConditionCodes",
+    "loadShed_HVAC_A", "loadShed_HVAC_B", "loadShed_Load_A", "loadShed_Load_B",
+    "loadShed_Load_C", "loadShed_Load_D",
+})
+# Home Assistant's MQTT sensor reads this payload as "unknown".
+UNKNOWN_PAYLOAD = "None"
+
 
 def _slug(value):
     return re.sub(r"[^a-z0-9_]+", "_", value.lower()).strip("_")
@@ -199,6 +221,8 @@ class MqttPublisher:
         self._availability_online = False
         self._derived_sent = {}      # field -> ((state, reason), sent_at)
         self._retired_cleared = False
+        self._live_cleared = False   # live readings published as unknown for this disconnection
+        self._live_lock = threading.Lock()
         self.power_source_interval = float(cfg.get("power_source_interval_s", 5))
         self.power_source_heartbeat = float(cfg.get("power_source_heartbeat_s", 60))
 
@@ -250,8 +274,25 @@ class MqttPublisher:
             time.sleep(self.power_source_interval)
             try:
                 self.publish_power_source(state)
+                self.publish_live_unknown(state)
             except Exception as e:
                 print(f"[mqtt] power source publish failed: {e}", flush=True)
+
+    def publish_live_unknown(self, state):
+        """Once per disconnection, publish the live readings as unknown.
+        Returns True if anything was sent."""
+        with self._live_lock:             # a value arriving meanwhile is published after, not before
+            if state.rdc_connected:
+                self._live_cleared = False
+                return False
+            if self._live_cleared:
+                return False
+            fields = sorted(LIVE_FIELDS & state.reported_fields())
+            for field in fields:
+                self.client.publish(
+                    _topic(self.base_topic, field), UNKNOWN_PAYLOAD, qos=self.qos, retain=self.retain)
+            self._live_cleared = True
+            return bool(fields)
 
     def publish_power_source(self, state, now=None):
         """Publish the derived sensors (power source, generator state) that
@@ -313,12 +354,14 @@ class MqttPublisher:
             self._model_code = model_code
         if field not in DEVICE_FIELDS:
             self._publish_discovery(field)
-        self.client.publish(
-            _topic(self.base_topic, field),
-            _field_payload(field, value),
-            qos=self.qos,
-            retain=self.retain,
-        )
+        with self._live_lock:
+            self._live_cleared = False
+            self.client.publish(
+                _topic(self.base_topic, field),
+                _field_payload(field, value),
+                qos=self.qos,
+                retain=self.retain,
+            )
         if not had_device_id and self._device_id() is not None:
             self._publish_pending_discovery()
         elif device_metadata_changed and self._device_id() is not None:

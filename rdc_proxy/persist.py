@@ -1,8 +1,8 @@
 """Keep the last reported values across restarts.
 
-The RDC reports a value only when it changes and does not repeat it on
-reconnect, so after a restart a steady reading (utility voltage, most
-obviously) would stay unknown until it next moved — possibly for hours.
+The RDC reports a value only when it changes, apart from sending its current
+values when it connects, so after a restart the dashboard would have nothing
+to show until the RDC has reconnected.
 With `persist_values` on (the default), the last reported values are saved
 to <config_dir>/last-values.json and restored at startup, flagged as
 restored until the RDC reports them again.

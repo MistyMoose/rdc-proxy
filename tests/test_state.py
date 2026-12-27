@@ -293,6 +293,8 @@ def test_power_source_unknown_until_connected_and_reported(fresh_state, isolated
     fresh_state.update("utilityVoltageV", 248.3)
     assert fresh_state.snapshot()["power_source"] == "unknown"       # RDC not connected
     _live(fresh_state)
+    assert fresh_state.snapshot()["power_source"] == "unknown"       # not reported on this connection
+    fresh_state.update("utilityVoltageV", 248.3)
     snap = fresh_state.snapshot()
     assert snap["power_source"] == "utility" and snap["utility_age_s"] is not None
 
@@ -358,13 +360,13 @@ def test_last_values_survive_a_restart_and_are_flagged(fresh_state, isolated_cfg
     assert after.snapshot()["power_source"] == "unknown"              # not connected yet
     _live(after)
     snap = after.snapshot()
-    assert snap["power_source"] == "utility" and "before the last restart" in snap["power_source_reason"]
+    assert snap["power_source"] == "unknown" and "not reported yet" in snap["power_source_reason"]
     assert snap["restored_fields"] == ["serialNumber", "utilityVoltageV"]
 
     after.update("utilityVoltageV", 0.0)                              # a fresh report replaces it
     after.update("engineSpeedRpm", 3600)
     snap = after.snapshot()
-    assert snap["power_source"] == "generator" and "restart" not in snap["power_source_reason"]
+    assert snap["power_source"] == "generator"
     assert snap["restored_fields"] == ["serialNumber"]
     assert open(values_path(isolated_cfg)).read().startswith("{")
 
@@ -437,7 +439,39 @@ def test_engine_speed_restored_from_before_a_restart_does_not_mean_running(fresh
                                 "utilityVoltageV": [248.3, time.time() - 7200]})
     _live_for(fresh_state, 120)
     snap = fresh_state.snapshot()
-    assert snap["generator_state"] == "standby" and snap["power_source"] == "utility"
+    assert snap["generator_state"] == "standby" and snap["power_source"] == "unknown"
+
+
+def _before_disconnect(state):
+    _live_for(state, 300)
+    for name, value in (("utilityVoltageV", 248.3), ("atsPosition", 1), ("atsSourcesAvailable", 1),
+                        ("generatorStatusCode", 15), ("engineSpeedRpm", 0)):
+        state.update(name, value)
+    assert (state.get_power_source()[0], state.get_generator_state()[0]) == ("utility", "standby")
+    state.rdc_connected = False
+    assert (state.get_power_source()[0], state.get_generator_state()[0]) == ("unknown", "unknown")
+    _live(state)
+
+
+def test_reconnect_ignores_values_from_before_it(fresh_state, isolated_cfg):
+    _before_disconnect(fresh_state)
+    assert (fresh_state.get_power_source()[0], fresh_state.get_generator_state()[0]) == ("unknown", "unknown")
+    fresh_state.update("engineSpeedRpm", 3600)                         # utility and switch not reported yet
+    assert (fresh_state.get_power_source()[0], fresh_state.get_generator_state()[0]) == ("unknown", "unknown")
+
+
+def test_reconnect_burst_with_unchanged_values_fills_everything_in(fresh_state, isolated_cfg):
+    _before_disconnect(fresh_state)
+    fresh_state.ingest_buffer(_frame([(0x0960, struct.pack("<i", 1)), (0x05BF, struct.pack("<i", 15))]))
+    assert (fresh_state.get_power_source()[0], fresh_state.get_generator_state()[0]) == ("utility", "standby")
+
+
+def test_reconnect_burst_during_an_outage(fresh_state, isolated_cfg):
+    _before_disconnect(fresh_state)
+    fresh_state.ingest_buffer(_frame([
+        (0x09E6, struct.pack("<i", 0)), (0x0960, struct.pack("<i", 2)), (0x0961, struct.pack("<i", 2)),
+        (0x05BF, struct.pack("<i", 4)), (0x044C, struct.pack("<i", 3600))]))
+    assert (fresh_state.get_power_source()[0], fresh_state.get_generator_state()[0]) == ("generator", "running")
 
 
 def test_connected_since_tracks_the_connection(fresh_state):

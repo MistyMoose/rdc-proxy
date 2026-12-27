@@ -28,8 +28,8 @@ Changes from upstream:
   `power_source_max_age_s`, default 120). `/api/status` carries
   `power_source`, `power_source_reason` and `utility_age_s`.
 - **Values are held, not expired.** The RDC (firmware 4.0.3 at least) reports
-  a value only when it changes and does not repeat it on reconnect, so a
-  steady utility voltage can go unreported for hours. Fields that are
+  a value only when it changes, apart from sending its current values when it
+  connects, so a steady utility voltage can go unreported for hours. Fields that are
   meaningful in every mode are therefore sticky by default instead of
   flipping to "No Data", and the last reported values are saved to
   `<config_dir>/last-values.json` and restored at startup
@@ -45,6 +45,12 @@ Changes from upstream:
   `running` / `unknown`) with the reason as an attribute. They
   are re-evaluated every 5 seconds, so it turns `unknown` when readings go
   stale or the RDC disconnects.
+- **Unknown while disconnected.** While the RDC is disconnected, live readings
+  (voltages, temperatures, engine speed, load, switch position) are published
+  as unknown. The RDC sends its current values, changed or not, when it
+  connects, and those fill the sensors in again. Values from before the
+  connection are not used to decide the power source or generator state.
+  Counters, hours, schedules and the last event keep their last value.
 - **Stream reassembly.** Upstream parsed each TCP read by itself and rejected
   frames over 4096 bytes, so a frame split across two reads, and the large
   session-start dump, were silently dropped. Bytes are now buffered until a
