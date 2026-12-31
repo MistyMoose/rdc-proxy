@@ -1,5 +1,7 @@
 """Event history and run summaries."""
 
+import pytest
+
 from rdc_proxy import history, web
 from rdc_proxy.persist import events_path
 
@@ -86,3 +88,26 @@ def test_undated_history_entries_are_not_recorded():
     assert all(when for _, when in got) and {c for c, _ in got} == {125}
     S._ingest_events(0x2715, 54, struct.pack("<I", 1) + rec(126, 0))       # undated live record: not written either
     assert all(when for _, when in got)
+
+
+@pytest.mark.parametrize("label, text", [
+    ("Engine stop", "Engine stop"),
+    ("Utility restored transfer back", "Utility restored, transferred back"),
+    ("Threshold: atsGeneratorVoltageV rose", "Generator voltage at the switch rose past its threshold"),
+    ("Threshold: utilityVoltageV dropped", "Utility voltage dropped below its threshold"),
+    ("Threshold: 0x1234 changed", "Threshold: 0x1234 changed"),
+])
+def test_readable_labels(label, text):
+    assert history.readable_label(label) == text
+
+
+def test_run_and_event_texts(isolated_cfg):
+    _write(isolated_cfg, ROWS)
+    events = history.load_events(isolated_cfg)
+    runs = history.build_runs(events)
+    assert history.event_text(events[3]) == "Engine stop, Dec 1, 10:20 AM"
+    assert history.run_text(runs[0]) == "Exercise, Dec 1, 10:00 AM (20 min)"
+    assert history.run_text(runs[1]) == "Outage, Dec 5, 2:13 AM (4 h 17 min)"
+    assert history.run_text(runs[2]) == "Run, Dec 13, 3:05 PM (running)"
+    assert history.run_text(runs[2], connected=False) == "Run, Dec 13, 3:05 PM"
+    assert history.run_text(dict(runs[1], start="2026-12-05T00:00:00", duration_s=11)) == "Outage, Dec 5, 12:00 AM (11 s)"

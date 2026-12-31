@@ -1,6 +1,7 @@
 """MQTT publisher config, Home Assistant discovery, and state fanout."""
 
 import json
+import struct
 
 from rdc_proxy.mqtt import MqttPublisher, _timestamp_payload, start_mqtt_publisher
 
@@ -384,3 +385,58 @@ def test_live_fields_are_published_fields():
     for field in LIVE_FIELDS:
         assert field in FIELD_META or field in FIELD_UNITS
         assert field not in UNPUBLISHED_FIELDS and "expire_after" not in FIELD_META.get(field, {})
+
+
+def _ticks(text):
+    from datetime import datetime
+    return int((datetime.fromisoformat(text) - datetime(1, 1, 1)).total_seconds()) * 10**7
+
+
+def _history_publisher(cfg, state):
+    from rdc_proxy.persist import start_event_log
+    start_event_log(cfg, state)
+    fake = FakeMqttClient()
+    publisher = MqttPublisher(_cfg(device_id="gen", power_source_interval_s=3600), lambda: fake)
+    publisher.start(state)
+    return fake, publisher
+
+
+def _sent(fake, topic):
+    return [p for t, p, _q, _r in fake.published if t == topic]
+
+
+def test_last_event_never_pairs_a_new_event_with_the_old_time(fresh_state, isolated_cfg):
+    fake, _publisher = _history_publisher(isolated_cfg, fresh_state)
+    fresh_state.rdc_connected = True
+    for code, when in ((125, "2026-12-30 10:00:00"), (126, "2026-12-30 10:20:06")):
+        rec = struct.pack("<IHq", 1, code, _ticks(when)).ljust(54, b"\0")
+        assert fresh_state._ingest_events(0x2715, len(rec), rec)
+    assert _sent(fake, "rdc_proxy/lastEvent") == [
+        "Engine start, Dec 30, 10:00 AM", "Engine stop, Dec 30, 10:20 AM"]
+    assert _sent(fake, "rdc_proxy/lastRun") == [
+        "Run, Dec 30, 10:00 AM (running)", "Run, Dec 30, 10:00 AM (20 min)"]
+    attributes = json.loads(_sent(fake, "rdc_proxy/lastRun/attributes")[-1])
+    assert attributes["duration_s"] == 1206 and attributes["kind"] == "run"
+    config = json.loads(_sent(fake, "homeassistant/sensor/gen/lastRun/config")[0])
+    assert config["name"] == "Last Run" and config["json_attributes_topic"] == "rdc_proxy/lastRun/attributes"
+
+
+def test_runs_missed_while_disconnected_are_published_from_the_resent_history(fresh_state, isolated_cfg):
+    fake, publisher = _history_publisher(isolated_cfg, fresh_state)
+    fresh_state.rdc_connected = True
+    fresh_state._import_event_history([
+        (171, _ticks("2026-12-23 10:00:00"), 31, 0), (125, _ticks("2026-12-23 10:00:01"), 31, 0),
+        (126, _ticks("2026-12-23 10:20:08"), 31, 0), (125, _ticks("2026-12-27 09:12:59"), 31, 0),
+        (126, _ticks("2026-12-27 09:13:10"), 31, 0)])
+    assert _sent(fake, "rdc_proxy/lastRun")[-1] == "Run, Dec 27, 9:12 AM (11 s)"
+    count = len(fake.published)
+    assert publisher.publish_history(fresh_state) is True              # unchanged: nothing sent again
+    assert len(fake.published) == count
+
+
+def test_last_event_without_a_history_is_the_bare_name(fresh_state, isolated_cfg):
+    fake = FakeMqttClient()
+    publisher = MqttPublisher(_cfg(device_id="gen", power_source_interval_s=3600), lambda: fake)
+    publisher.start(fresh_state)
+    fresh_state.update("lastEvent", "Engine stop")
+    assert _sent(fake, "rdc_proxy/lastEvent") == ["Engine stop"]

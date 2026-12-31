@@ -45,6 +45,11 @@ Changes from upstream:
   `running` / `unknown`) with the reason as an attribute. They
   are re-evaluated every 5 seconds, so it turns `unknown` when readings go
   stale or the RDC disconnects.
+- **Last event and last run over MQTT.** "Last Event" carries the event and its
+  time in one message, in the dashboard's wording; "Last Run" is the newest
+  engine run with its type, start and length, with details as attributes. Both
+  come from the recorded event history, so runs missed while the RDC was
+  disconnected appear once it reconnects and resends its history.
 - **Unknown while disconnected.** While the RDC is disconnected, live readings
   (voltages, temperatures, engine speed, load, switch position) are published
   as unknown. The RDC sends its current values, changed or not, when it

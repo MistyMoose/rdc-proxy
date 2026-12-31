@@ -2,11 +2,14 @@
 
 from datetime import datetime, timedelta
 import json
+import os
 import re
 import threading
 import time
 
+from rdc_proxy import history
 from rdc_proxy.config import CFG
+from rdc_proxy.persist import events_path
 from rdc_proxy.wire import PARAM_MAP
 
 
@@ -127,7 +130,12 @@ FIELD_META[POWER_SOURCE_FIELD] = {"device_class": "enum", "options": POWER_SOURC
 GENERATOR_STATE_FIELD = "generatorState"
 GENERATOR_STATE_OPTIONS = ["standby", "exercise", "running", "off", "unknown"]
 FIELD_META[GENERATOR_STATE_FIELD] = {"device_class": "enum", "options": GENERATOR_STATE_OPTIONS}
-DERIVED_FIELDS = (POWER_SOURCE_FIELD, GENERATOR_STATE_FIELD)
+# From the recorded event history, name and time in one message: sent as two,
+# Home Assistant briefly pairs a new event with the previous one's time.
+LAST_EVENT_FIELD = "lastEvent"
+LAST_RUN_FIELD = "lastRun"
+FIELD_META[LAST_RUN_FIELD] = {"name": "Last Run"}
+DERIVED_FIELDS = (POWER_SOURCE_FIELD, GENERATOR_STATE_FIELD, LAST_EVENT_FIELD, LAST_RUN_FIELD)
 
 # Readings that describe this moment. While the RDC is disconnected they are
 # published as unknown; the RDC sends its current values, changed or not, when
@@ -219,7 +227,11 @@ class MqttPublisher:
         self._serial_number = None
         self._model_code = None
         self._availability_online = False
-        self._derived_sent = {}      # field -> ((state, reason), sent_at)
+        self._derived_sent = {}      # field -> ((state, attributes to compare), sent_at)
+        self._state = None
+        self._history_lock = threading.Lock()
+        self._history_seen = None    # (mtime, size) of the event history last read
+        self._history = (None, None)     # (newest event, newest run)
         self._retired_cleared = False
         self._live_cleared = False   # live readings published as unknown for this disconnection
         self._live_lock = threading.Lock()
@@ -238,6 +250,7 @@ class MqttPublisher:
         return mqtt.Client(client_id=client_id)
 
     def start(self, state):
+        self._state = state
         username = self.cfg.get("username")
         password = self.cfg.get("password")
         if username:
@@ -275,6 +288,7 @@ class MqttPublisher:
             try:
                 self.publish_power_source(state)
                 self.publish_live_unknown(state)
+                self.publish_history(state)
             except Exception as e:
                 print(f"[mqtt] power source publish failed: {e}", flush=True)
 
@@ -306,8 +320,36 @@ class MqttPublisher:
             GENERATOR_STATE_FIELD, gen_state, {"reason": gen_reason}, now) or sent
         return sent
 
+    def publish_history(self, state, now=None):
+        """Publish the last event and the last engine run from the recorded
+        event history. Returns False if there is no history."""
+        now = time.time() if now is None else now
+        with self._history_lock:
+            try:
+                st = os.stat(events_path(CFG))
+            except OSError:
+                return False
+            seen = (st.st_mtime_ns, st.st_size)
+            if seen != self._history_seen:
+                events = history.load_events(CFG)
+                runs = history.build_runs(events)
+                self._history = (events[-1] if events else None, runs[-1] if runs else None)
+                self._history_seen = seen
+            event, run = self._history
+            if event is None:
+                return False
+            self._publish_derived(
+                LAST_EVENT_FIELD, history.event_text(event),
+                {"time": event["time"], "event": history.readable_label(event["label"]),
+                 "code": event["code"], "kind": event["kind"]}, now)
+            if run is not None:
+                self._publish_derived(LAST_RUN_FIELD, history.run_text(run, state.rdc_connected), dict(run), now)
+            return True
+
     def _publish_derived(self, field, value, attributes, now):
-        current = (value, attributes.get("reason"))
+        # A reason stands for the other attributes, which can be ages that
+        # change every time.
+        current = (value, attributes.get("reason") or attributes)
         last, sent_at = self._derived_sent.get(field, (None, 0.0))
         if current == last and (now - sent_at) < self.power_source_heartbeat:
             return False
@@ -340,6 +382,9 @@ class MqttPublisher:
     def publish_update(self, field, value, _timestamp):
         if field in UNPUBLISHED_FIELDS:
             return
+        if field == LAST_EVENT_FIELD and self._state is not None and CFG.get("event_log", True) \
+                and self.publish_history(self._state):
+            return                        # published with its time; without a history, the bare name
         if not self._availability_online:
             self.publish_availability(True)
         had_device_id = self._device_id() is not None

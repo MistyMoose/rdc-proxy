@@ -2,6 +2,7 @@
 
 import csv
 import os
+import re
 from datetime import datetime, timedelta
 
 from rdc_proxy.persist import events_path
@@ -10,6 +11,18 @@ ENGINE_START, ENGINE_STOP = 125, 126
 TRANSFER_TO_UTILITY, TRANSFER_TO_GENERATOR = 164, 165
 EXERCISE_CODES = {170, 171, 173}
 SETTINGS_CHANGED, THRESHOLD = 134, 1
+
+# Plain names for the readings in "Threshold: <field> rose|dropped" labels.
+# The dashboard page keeps the same list (FIELD_NAME in status.html).
+FIELD_NAMES = {
+    "atsGeneratorVoltageV": "Generator voltage at the switch",
+    "utilityVoltageV": "Utility voltage",
+    "generatorVoltageV": "Generator voltage",
+    "batteryVoltageV": "Battery voltage",
+    "engineFrequencyHz": "Frequency",
+    "engineSpeedRpm": "Engine speed",
+}
+RUN_NAMES = {"outage": "Outage", "exercise": "Exercise", "loaded exercise": "Loaded exercise", "run": "Run"}
 
 KINDS = ("run", "transfer", "exercise", "settings", "threshold", "other")
 
@@ -128,3 +141,44 @@ def build_runs(events):
         else:
             r["kind"] = "run"
     return runs
+
+
+# ── One-line texts for Home Assistant ──────────────────────────────────────
+
+def readable_label(label):
+    """An event label in the dashboard's wording."""
+    if label == "Utility restored transfer back":       # events.csv holds no commas
+        return "Utility restored, transferred back"
+    m = re.fullmatch(r"Threshold: (\w+) (rose|dropped)", label)
+    if m:
+        how = "rose past its threshold" if m[2] == "rose" else "dropped below its threshold"
+        return f"{FIELD_NAMES.get(m[1], m[1])} {how}"
+    return label
+
+
+def _wall_text(iso):
+    when = datetime.fromisoformat(iso)
+    return f"{when:%b} {when.day}, {when.hour % 12 or 12}:{when:%M %p}"
+
+
+def _duration_text(seconds):
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60} min"
+
+
+def event_text(event):
+    """e.g. "Engine stop, Dec 30, 10:20 AM"."""
+    return f"{readable_label(event['label'])}, {_wall_text(event['time'])}"
+
+
+def run_text(run, connected=True):
+    """e.g. "Exercise, Dec 30, 10:00 AM (20 min)". A run without a stop is
+    called running only while the controller is connected to say so."""
+    text = f"{RUN_NAMES[run['kind']]}, {_wall_text(run['start'])}"
+    if run["stop"]:
+        return f"{text} ({_duration_text(run['duration_s'])})"
+    return f"{text} (running)" if connected else text
